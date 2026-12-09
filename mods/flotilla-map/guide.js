@@ -63,6 +63,7 @@ export class Guide {
       ["Click a station", "switch to that sector"],
       ["« and »", "fold or open the sector list and TAD-OHW"],
       ["Hide map", "give the terminal the whole height"],
+      ["Missions today", "open the day's mission debrief"],
     ];
     return v_flex()
       .id("flotilla-guide")
@@ -96,7 +97,7 @@ export class Guide {
         ]))
         .child(section(t, "TAD-OHW", [
           entry(t, sprite("tad-calm", 51, 69), "Your ship's computer",
-            "He logs fleet news, speaks alerts and deliveries, and briefs you on what happened while you were away. Click his portrait for the selected ship's latest messages and flight log."),
+            "He logs fleet news, speaks alerts and deliveries, briefs you on what happened while you were away, and lets you answer a ship on red alert right from his panel. Click his portrait for the selected ship's latest messages and flight log."),
         ]))
         .child(section(t, "CONTROLS", controls.map(([what, does]) =>
           h_flex().gap(SPACE.two)

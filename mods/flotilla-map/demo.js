@@ -157,6 +157,13 @@ export function demoCargo(now) {
   return cargo;
 }
 
+// What a demo ship on red alert is waiting on.
+export const DEMO_PROMPT = {
+  question: "Do you want to proceed?",
+  context: ["Bash command", "mix ecto.migrate", "Run pending migrations"],
+  options: [{ key: "1", label: "Yes" }, { key: "2", label: "Yes, and don't ask again for mix commands" }, { key: "3", label: "No, and tell Claude what to do differently (esc)" }],
+};
+
 // A sample report for demo ships: messages newest first, as a real one is.
 export const DEMO_TRANSMISSION = [
   { recap: false, text: "Ready for review. The export now streams rows instead of loading them all at once. Want me to open a PR?" },

@@ -53,6 +53,23 @@ export function visible() {
   return appWindow()?.visible !== false;
 }
 
+// The local calendar day a moment falls on, like "2026-12-09".
+export function dayKey(time) {
+  const d = new Date(time);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+// The day's numbers for the mission debrief. TAD-OHW's log keeps them and
+// shares them under this key (the demo fleet under its own), so they survive
+// restarts and the debrief can read them.
+export function debriefKey() {
+  return demoOn() ? "flotilla.debrief-demo" : "flotilla.debrief";
+}
+
+export function emptyDay(day) {
+  return { day, deliveries: 0, alerts: 0, ciFailures: 0, commits: 0, launches: 0, flightMs: 0, longest: null, sectors: {} };
+}
+
 export const SELECTED = "flotilla.selected";
 // A request for TAD-OHW to report on a ship: { address, at }. Set by clicking
 // TAD-OHW or a ship on the map; TAD-OHW's panel answers it.
@@ -240,8 +257,9 @@ const HISTORY_SIZE = 200;
 const FLIGHT_SEGMENTS = 8;
 
 export class Log {
-  constructor(fleet, helpers, beacons, cargo, size) {
+  constructor(fleet, helpers, beacons, cargo, size, day) {
     this.size = size;
+    this.day = day;
     this.beacons = beacons;
     this.cargo = cargo;
     this.history = [];
@@ -293,6 +311,7 @@ export class Log {
     }
     this.known = new Map(fleet.map((a) => [a.address, { status: a.status, name: label(a), since: a.since }]));
     this.trackFlights(fleet, now);
+    this.tally(events, fleet, now);
     if (events.length) {
       const newest = events.reverse();
       this.entries = [...newest, ...this.entries].slice(0, this.size);
@@ -302,18 +321,58 @@ export class Log {
   }
 
   // Each ship's last few statuses and when each began, for its flight log.
+  // A finished stretch of work also counts toward the day's time in flight.
   trackFlights(fleet, now) {
     for (const a of fleet) {
       const segments = this.flights.get(a.address);
       if (!segments) {
         this.flights.set(a.address, [{ status: a.status, from: a.since ?? now }]);
       } else if (segments[segments.length - 1].status !== a.status) {
-        this.flights.set(a.address, [...segments, { status: a.status, from: a.since ?? now }].slice(-FLIGHT_SEGMENTS));
+        const last = segments[segments.length - 1];
+        const from = a.since ?? now;
+        if (last.status === "working") this.addFlight(label(a), from - last.from, now);
+        this.flights.set(a.address, [...segments, { status: a.status, from }].slice(-FLIGHT_SEGMENTS));
       }
     }
     const live = new Set(fleet.map((a) => a.address));
     for (const address of this.flights.keys()) {
       if (!live.has(address)) this.flights.delete(address);
+    }
+  }
+
+  // Starts a new day's numbers at midnight.
+  today(now) {
+    if (this.day.day !== dayKey(now)) {
+      this.day = emptyDay(dayKey(now));
+      this.dayChanged = true;
+    }
+    return this.day;
+  }
+
+  addFlight(name, ms, now) {
+    if (ms <= 0) return;
+    const day = this.today(now);
+    day.flightMs += ms;
+    if (!day.longest || ms > day.longest.ms) day.longest = { name, ms };
+    this.dayChanged = true;
+  }
+
+  // Counts the day's news for the debrief. Deliveries and alerts are an
+  // agent's; CI failures are a sector's beacon.
+  tally(events, fleet, now) {
+    const day = this.today(now);
+    const sectorOf = new Map(fleet.map((a) => [a.address, a.space_name]));
+    for (const e of events) {
+      if (e.kind === "done" && e.address) {
+        day.deliveries += 1;
+        const sector = sectorOf.get(e.address) ?? "unknown";
+        day.sectors[sector] = (day.sectors[sector] ?? 0) + 1;
+      } else if (e.kind === "blocked" && e.address) day.alerts += 1;
+      else if (e.kind === "blocked" && e.sector) day.ciFailures += 1;
+      else if (e.kind === "cargo") day.commits += 1;
+      else if (e.kind === "launch" && e.address && e.text.startsWith("[New probe")) day.launches += 1;
+      else continue;
+      this.dayChanged = true;
     }
   }
 
@@ -325,6 +384,13 @@ export class Log {
       .map((seg, i) => ({ ...seg, until: segments[i + 1]?.from ?? null }))
       .map((seg) => ({ ...seg, minutes: Math.max(0, Math.round(((seg.until ?? now) - seg.from) / 60000)) }))
       .reverse();
+  }
+
+  // Adds something TAD-OHW did for you, like answering an agent, to the log.
+  note(kind, text, address) {
+    const entry = { kind, text, address, at: Date.now() };
+    this.entries = [entry, ...this.entries].slice(0, this.size);
+    this.history = [entry, ...this.history].slice(0, HISTORY_SIZE);
   }
 
   // Everything that happened since a moment, newest first.

@@ -20,6 +20,13 @@ const HALL_BLOCK = HALL.h + 44;
 const SHIP = { w: 58, h: 22 };
 // Ships are spaced by their name labels, which are wider than the sprites.
 const LABEL_W = 140;
+// How much of its name a ship shows. A crowded map steps down a tier at a
+// time: full names, then callsigns in a narrower box (it still fits a
+// DELIVERED! tag), then no name plate at all, only the hull. The full name is
+// always in the tooltip.
+const PLATES = ["name", "callsign", "none"];
+const PLATE_W = { name: LABEL_W, callsign: 92, none: 92 };
+const PLATE_H = { name: 26, callsign: 26, none: 6 };
 const FLY = { duration: 1800, easing: "ease-in-out" };
 // A departing ship turns toward a random point in space and dwindles into
 // the distance there, off on a new mission. It flies a straight line, so its
@@ -78,9 +85,9 @@ const TAG_H = 22;
 
 // What a ship covers on the map: its hull and the name plate under it, and
 // its tag above when it has one.
-function shipBox(spot, tagged) {
+function shipBox(spot, tagged, plate = "name") {
   const top = tagged ? TAG_H : 0;
-  return { x: spot.x, y: spot.y - top, w: LABEL_W, h: SHIP.h + 26 + top };
+  return { x: spot.x, y: spot.y - top, w: PLATE_W[plate], h: SHIP.h + PLATE_H[plate] + top };
 }
 
 // Where settle tries a crowded ship instead, nearest first: half a label
@@ -96,8 +103,9 @@ NUDGES.sort((a, b) => Math.hypot(a.dx, a.dy * 2) - Math.hypot(b.dx, b.dy * 2));
 // Moves each ship off anything it would cover: stations and their names, the
 // hall, the Lattice and ships already placed. It takes the nearest free spot,
 // so ships stay near where their status put them. If the map is truly full,
-// a ship keeps its spot rather than leaving the map.
-function settle(spots, tagged, map, width, height) {
+// a ship keeps its spot rather than leaving the map. Returns the spots and
+// how many ships had to keep an overlapping one.
+function settle(spots, tagged, plates, map, width, height) {
   const taken = [
     // A beacon tag can be wider than the station, so a station keeps a label's width clear.
     ...[...map.stations.values()].map((st) => ({ x: st.x - 20, y: st.y - BEACON_H, w: Math.max(STATION.w + 40, LABEL_W), h: STATION.h + 24 + BEACON_H })),
@@ -108,10 +116,12 @@ function settle(spots, tagged, map, width, height) {
   const settled = new Map();
   const right = width - SHIP.w - 70;
   const top = 30;
+  let crowded = 0;
   for (const [address, wanted] of spots) {
     const tag = tagged.has(address);
+    const plate = plates.get(address) ?? "name";
     const fits = (spot) => spot.x >= 4 && spot.x <= right && spot.y - (tag ? TAG_H : 0) >= top && spot.y <= bottom
-      && !taken.some((box) => overlaps(shipBox(spot, tag), box));
+      && !taken.some((box) => overlaps(shipBox(spot, tag, plate), box));
     const near = NUDGES.map(({ dx, dy }) => ({ x: wanted.x + dx, y: wanted.y + dy })).find(fits);
     // On a crowded map the nearby spots can all be taken: then the nearest
     // free spot anywhere on the map.
@@ -125,17 +135,18 @@ function settle(spots, tagged, map, width, height) {
         .sort((a, b) => Math.hypot(a.x - wanted.x, a.y - wanted.y) - Math.hypot(b.x - wanted.x, b.y - wanted.y))[0];
     };
     const free = near ?? anywhere();
+    if (!free) crowded += 1;
     const spot = free ?? wanted;
-    taken.push(shipBox(spot, tag));
+    taken.push(shipBox(spot, tag, plate));
     settled.set(address, spot);
   }
-  return settled;
+  return { spots: settled, crowded };
 }
 
 // Where each ship should be. Docked ships line up beside their station,
 // ships in flight head out toward the hall, ships needing help hover over
 // their station, and deliveries park under L1LY.
-function berths(fleet, map, width, height) {
+function berths(fleet, map, width, height, selected) {
   const counts = new Map();
   const next = (key) => {
     const k = counts.get(key) ?? 0;
@@ -168,7 +179,16 @@ function berths(fleet, map, width, height) {
     spots.set(a.address, { x: clamp(x, 4, width - SHIP.w - 70), y: clamp(y, 30, height - SHIP.h - 22) });
   }
   const tagged = new Set(fleet.filter((a) => a.status === "blocked" || a.status === "done").map((a) => a.address));
-  return settle(spots, tagged, map, width, height);
+  // The selected ship and red alerts always keep their full names: they're
+  // the ones you need to read.
+  const steps = fleet.filter((a) => a.address !== selected && a.status !== "blocked");
+  let placed = null;
+  for (const tier of PLATES) {
+    const plates = new Map(steps.map((a) => [a.address, tier]));
+    placed = { ...settle(spots, tagged, plates, map, width, height), plates };
+    if (placed.crowded === 0) break;
+  }
+  return { spots: placed.spots, plates: placed.plates };
 }
 
 function bubble(t, text, color, urgency) {
@@ -287,7 +307,7 @@ function returningEscort(address, ghost) {
 
 // `turning` is the heading sprite while the ship flies between spots; it
 // levels out to its status pose on arrival.
-function ship(a, spot, t, { selected = false, motion = FLY, turning = null, helpers = [] } = {}) {
+function ship(a, spot, t, { selected = false, plate = "name", motion = FLY, turning = null, helpers = [] } = {}) {
   const name = label(a);
   const c = colors(t);
   const hull = h_flex().items_center()
@@ -330,7 +350,7 @@ function ship(a, spot, t, { selected = false, motion = FLY, turning = null, help
         .when(a.status === "blocked", (el) => el.child(bubble(t, "HELP!", c.status.blocked, "urgent")))
         .when(a.status === "done", (el) => el.child(bubble(t, "DELIVERED!", c.status.done, "ambient")))
     )
-    .child(nameplate(t, name, selected ? c.interactive : c.text, LABEL_W - 10));
+    .when(plate !== "none", (el) => el.child(nameplate(t, plate === "callsign" ? callsign(a) : name, selected ? c.interactive : c.text, PLATE_W[plate] - 10)));
 }
 
 // A pull request beacon above a station: the PR's state, and a click opens
@@ -791,7 +811,7 @@ export class Scene {
     const cargo = cargoNow();
     const { width, height } = this.size;
     const map = chart(width, height, sectors);
-    const spots = berths(fleet, map, width, height);
+    const { spots, plates } = berths(fleet, map, width, height, shared(SELECTED));
     this.trackArrivalsAndDepartures(spots, width, height);
     // Kept after the agent is gone, so a departing ship keeps its hull.
     for (const a of fleet) this.classes.set(a.address, shipClass(a));
@@ -847,6 +867,7 @@ export class Scene {
       .children(sectors.filter((s) => map.stations.has(s.id)).map((s) => station(s, map.stations.get(s.id), t, beacons[s.id], cargo[s.id])))
       .children(fleet.map((a) => ship(a, drawn.get(a.address), t, {
         selected: a.address === selected,
+        plate: plates.get(a.address) ?? "name",
         turning: this.turning.get(a.address)?.sprite ?? null,
         helpers: helpers.filter((h) => h.parent === a.address),
       })))

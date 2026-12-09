@@ -6,6 +6,7 @@ import { Hud } from "./hud.js";
 import { Tad } from "./tad.js";
 import { ShipMenu } from "./ship-menu.js";
 import { Guide, Tour } from "./guide.js";
+import { Debrief } from "./debrief.js";
 
 // One mod, four places in the Flotilla layout, chosen by the block's `role` prop:
 //   hud      the top bar: fleet counts, mission tally, map toggle, clock
@@ -14,10 +15,11 @@ import { Guide, Tour } from "./guide.js";
 //   tad      TAD-OHW beside the terminal: the selected ship, his reports and
 //            the fleet's updates
 // and overlays: `ship-menu`, a ship's right-click menu (props: address);
-// `guide`, the field guide behind the HUD's ?; `tour`, the first-run tour.
+// `guide`, the field guide behind the HUD's ?; `tour`, the first-run tour;
+// `debrief`, the day's mission debrief behind the HUD's mission tally.
 // The copies share the selected ship through shared state, so clicking a
 // ship on the map updates TAD-OHW's panel.
-const ROLES = { scene: Scene, sectors: Sectors, hud: Hud, tad: Tad, "ship-menu": ShipMenu, guide: Guide, tour: Tour };
+const ROLES = { scene: Scene, sectors: Sectors, hud: Hud, tad: Tad, "ship-menu": ShipMenu, guide: Guide, tour: Tour, debrief: Debrief };
 
 export default class FlotillaMap extends View {
   init(p, cx) {

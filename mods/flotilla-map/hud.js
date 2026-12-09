@@ -2,7 +2,8 @@ import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { theme, run, layout, layoutOptions, shared, setWindowTitle, setBadge, checking } from "herdr";
 import { TOUR_DONE, openGuide, openTour } from "./guide.js";
-import { clock, fleetNow, sectorsNow, demoOn, visible } from "./fleet.js";
+import { clock, dayKey, fleetNow, sectorsNow, demoOn, visible } from "./fleet.js";
+import { openDebrief } from "./debrief.js";
 import { PIXEL, SPACE, colors, statusColor } from "./tokens.js";
 
 const CHIPS = [
@@ -21,11 +22,6 @@ function findNode(node, id) {
     if (found) return found;
   }
   return null;
-}
-
-function dayKey(time) {
-  const d = new Date(time);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
 // Missions completed today and the run of days with at least one, kept in
@@ -160,7 +156,11 @@ export class Hud {
         const n = fleet.filter((a) => a.status === status).length;
         return div().text_color(n ? statusColor(t, status) : c.faint).child(`${glyph} ${n} ${word}`);
       }))
-      .when(layoutOptions().tally !== false, (el) => el.child(div().text_color(count ? c.quiet : c.faint)
+      .when(layoutOptions().tally !== false, (el) => el.child(div().id("hud-tally").text_color(count ? c.quiet : c.faint)
+        .hover((s) => s.text_color(c.interactive))
+        .tooltip("Today's mission debrief")
+        .on_mouse_down("left", keepPress)
+        .on_click(() => openDebrief())
         .child(`★ ${count} ${count === 1 ? "mission" : "missions"} today${streak > 1 ? ` · ${streak}-day streak` : ""}`)))
       .child(div().flex_1())
       .when(Boolean(active), (el) => el.child(div().max_w(220).truncate().text_color(c.quiet).child(`Sector: ${active.name}`)))

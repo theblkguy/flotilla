@@ -1,8 +1,8 @@
 import { div, image } from "gpui-kit";
-import { h_flex, v_flex, ScrollHandle } from "gpui-base";
+import { h_flex, v_flex, ScrollHandle, InputState, Input } from "gpui-base";
 import { theme, hc, exec, run, settings, shared, setShared, layoutOptions, checking, playSound, window as appWindow } from "herdr";
-import { SELECTED, REPORT, WORDS, Log, callsign, label, missionName, selectedShip, starfield, clock, elapsed, fleetNow, sectorsNow, helpersNow, beaconsNow, cargoNow, command, openUrl, demoOn, visible } from "./fleet.js";
-import { DEMO_TRANSMISSION } from "./demo.js";
+import { SELECTED, REPORT, WORDS, Log, dayKey, debriefKey, emptyDay, callsign, label, missionName, selectedShip, starfield, clock, elapsed, fleetNow, sectorsNow, helpersNow, beaconsNow, cargoNow, command, openUrl, demoOn, visible } from "./fleet.js";
+import { DEMO_TRANSMISSION, DEMO_PROMPT } from "./demo.js";
 import { PIXEL, MOTION, SPACE, colors, pulse, loop } from "./tokens.js";
 import { framed, button } from "./ui.js";
 
@@ -108,6 +108,43 @@ function transmission(text) {
     .map((m) => ({ ...m, text: m.text.length > MESSAGE_CHARS ? `${m.text.slice(0, MESSAGE_CHARS - 1).trimEnd()}…` : m.text }));
 }
 
+// A choice an agent is waiting on, read from the bottom of its screen: the
+// numbered options, the question above them and up to four lines of what it
+// is asking about (often the command it wants to run). Claude Code draws
+// these with or without a │ box around them; the box is stripped first. Null
+// when the screen doesn't end in a numbered choice.
+const OPTION = /^(?:❯\s*)?(\d)\.\s+(.+)$/;
+const PROMPT_CONTEXT = 4;
+
+function promptFrom(text) {
+  const lines = text
+    .split("\n")
+    .map((line) => line.replace(/^\s*│\s?/, "").replace(/\s*│\s*$/, "").trim())
+    .filter((line) => line && !/^[╭╰─━┌└]/.test(line) && !isRule(line));
+  let end = lines.length;
+  // Hints under the options ("Esc to cancel", "Enter to confirm") aren't part of it.
+  while (end > 0 && !OPTION.test(lines[end - 1]) && /esc|enter|tab|cancel|confirm|navigate/i.test(lines[end - 1])) end -= 1;
+  const options = [];
+  let i = end - 1;
+  // Options can have a description line under them, so lines between options
+  // are skipped until option 1 is found.
+  while (i >= 0 && options[0]?.key !== "1") {
+    const option = lines[i].match(OPTION);
+    if (option) options.unshift({ key: option[1], label: option[2] });
+    else if (!options.length) break;
+    i -= 1;
+  }
+  if (options.length < 2 || options[0].key !== "1") return null;
+  let question = "";
+  while (i >= 0 && !question) {
+    if (lines[i].endsWith("?")) question = lines[i];
+    i -= 1;
+  }
+  if (!question) return null;
+  const context = lines.slice(Math.max(0, i + 1 - PROMPT_CONTEXT), i + 1).filter((line) => !isChrome(line));
+  return { question, context, options };
+}
+
 function requestReport(address) {
   setShared(REPORT, { address, at: Date.now() });
 }
@@ -170,6 +207,9 @@ export class Tad {
     this.startLog();
     // The report and the log scroll together under the portrait.
     this.feed = ScrollHandle.new();
+    // A typed reply to an agent that asked something in plain text.
+    this.reply = InputState.new({ placeholder: "Reply to the agent…" });
+    this.reply.on("submit", (_e, cx) => this.sendReply(cx));
     // Requests are made by other copies (a ship clicked on the map), so the
     // panel checks for a new one rather than being called directly.
     this.answered = shared(REPORT)?.at ?? 0;
@@ -187,6 +227,16 @@ export class Tad {
       if (this.toRecap) {
         this.sayWithRecap(this.toRecap, cx);
         this.toRecap = null;
+      }
+      // After an answer, the agent's screen is read again so the card clears
+      // or shows what it asks next.
+      if (this.rereadAt && Date.now() >= this.rereadAt && this.report) {
+        this.rereadAt = null;
+        this.fetchReport(this.report.address, cx);
+      }
+      if (this.toReport) {
+        this.fetchReport(this.toReport, cx);
+        this.toReport = null;
       }
       if (!this.trackAway(cx)) return;
       const request = shared(REPORT);
@@ -206,7 +256,10 @@ export class Tad {
   startLog() {
     const fleet = fleetNow();
     this.demo = demoOn();
-    this.log = new Log(fleet, helpersNow(fleet), beaconsNow(), cargoNow(), LOG_SIZE);
+    // The day's debrief numbers carry on from before a restart.
+    const saved = shared(debriefKey());
+    const day = saved?.day === dayKey(Date.now()) ? saved : emptyDay(dayKey(Date.now()));
+    this.log = new Log(fleet, helpersNow(fleet), beaconsNow(), cargoNow(), LOG_SIZE, day);
     this.report = null;
     this.spokeAt = 0;
     this.toSay = null;
@@ -295,18 +348,61 @@ export class Tad {
     if (!a) return;
     const name = label(a);
     const flight = this.log.flight(address, Date.now());
+    const blocked = a.status === "blocked";
     if (a.demo) {
-      this.report = { address, name, flight, messages: DEMO_TRANSMISSION, at: Date.now() };
+      this.report = { address, name, flight, blocked, prompt: blocked ? DEMO_PROMPT : null, demo: true, messages: DEMO_TRANSMISSION, at: Date.now() };
       this.feed.scroll_to_item(0);
       cx.notify();
       return;
     }
     cx.spawn(async (cx) => {
       const read = await hc(["read", address, "--lines", "40"]).catch(() => null);
-      const messages = read && read.code === 0 ? transmission(read.stdout) : [];
-      this.report = { address, name, flight, messages, at: Date.now() };
+      const screen = read && read.code === 0 ? read.stdout : "";
+      const prompt = blocked ? promptFrom(screen) : null;
+      this.report = { address, name, flight, blocked, prompt, messages: transmission(screen), at: Date.now() };
       // A new report is the first item in the feed; show it from its top.
       this.feed.scroll_to_item(0);
+      cx.notify();
+    });
+  }
+
+  // Picks an option on the choice the agent is waiting on, as if you pressed
+  // its number in the agent's terminal.
+  answer(option, cx) {
+    const { address, name, demo } = this.report;
+    this.report = { ...this.report, prompt: null, blocked: false };
+    if (demo) {
+      this.log.note("working", `[Demo: answered ${name}: ${option.label}.]`, address);
+      cx.notify();
+      return;
+    }
+    cx.spawn(async (cx) => {
+      const sent = await hc(["keys", address, option.key]).catch(() => null);
+      this.log.note(sent?.code === 0 ? "working" : "blocked",
+        sent?.code === 0 ? `[Answered ${name}: ${option.label}.]` : `[Couldn't reach ${name}. Go to its tab.]`, address);
+      this.rereadAt = Date.now() + 1500;
+      cx.notify();
+    });
+    cx.notify();
+  }
+
+  // Sends what you typed to an agent that asked in plain text.
+  sendReply(cx) {
+    const text = this.reply.value().trim();
+    if (!text || !this.report) return;
+    const { address, name, demo } = this.report;
+    this.reply.set_value("");
+    const quoted = text.length > 60 ? `${text.slice(0, 59)}…` : text;
+    if (demo) {
+      this.log.note("working", `[Demo: replied to ${name}: "${quoted}"]`, address);
+      cx.notify();
+      return;
+    }
+    cx.spawn(async (cx) => {
+      const sent = await hc(["send", address, text]).catch(() => null);
+      this.log.note(sent?.code === 0 ? "working" : "blocked",
+        sent?.code === 0 ? `[Replied to ${name}: "${quoted}"]` : `[Couldn't reach ${name}. Go to its tab.]`, address);
+      this.rereadAt = Date.now() + 1500;
       cx.notify();
     });
   }
@@ -385,8 +481,20 @@ export class Tad {
     if (demoOn() !== this.demo) this.startLog();
     const fleet = fleetNow();
     const events = this.log.track(fleet, helpersNow(fleet), beaconsNow(), cargoNow());
+    if (this.log.dayChanged) {
+      this.log.dayChanged = false;
+      setShared(debriefKey(), { ...this.log.day, sectors: { ...this.log.day.sectors } });
+    }
     this.sound(events);
     this.speak(events);
+    // Answered somewhere else (in its own tab, say): the card's question is
+    // gone, so its buttons go too.
+    if (this.report?.blocked && fleet.find((a) => a.address === this.report.address)?.status !== "blocked") {
+      this.report = { ...this.report, blocked: false, prompt: null };
+    }
+    // A new red alert opens its card when nothing else is showing.
+    const alert = events.find((e) => e.kind === "blocked" && e.address);
+    if (alert && !this.report) this.toReport = alert.address;
     const face = mood(fleet);
     const tint = { alert: c.status.blocked, happy: c.status.done, busy: c.status.working, calm: c.quiet }[face];
     const kindColor = { done: c.status.done, blocked: c.status.blocked, working: c.status.working };
@@ -427,11 +535,42 @@ export class Tad {
       div().id("ci-open").text_color(c.faint).when(Boolean(ci.url), (el) => el.hover((s) => s.text_color(c.interactive)).on_click(() => openUrl(ci.url)))
         .child(`${clock(this.report.at)} · open PR »`),
     ];
+    // What a ship on red alert is waiting on: its choice as buttons, or a
+    // reply field when it asked in plain text.
+    const ask = this.report?.prompt;
+    const needsYou = this.report?.blocked && [
+      div().text_color(c.status.blocked).child("NEEDS YOU"),
+      ...(ask
+        ? [
+          ...ask.context.map((line) => div().truncate().text_color(c.faint).child(line)),
+          div().text_color(c.text).child(ask.question),
+          ...ask.options.map((option) => div()
+            .id(`answer-${option.key}`)
+            .px(SPACE.half)
+            .py(SPACE.half)
+            .truncate()
+            .bg(c.panel)
+            .border(1)
+            .border_color(c.bevel)
+            .text_color(c.text)
+            .hover((s) => s.bg(t.hover).border_color(c.interactive))
+            .tooltip(option.label)
+            .on_click((_e, cx) => this.answer(option, cx))
+            .child(`${option.key} · ${option.label}`)),
+        ]
+        : [
+          h_flex().gap(SPACE.half)
+            .child(div().flex_1().min_w(0).px(SPACE.half).border(1).border_color(c.bevel).bg(c.space)
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .child(Input.new(this.reply).text_color(c.text)))
+            .child(div().w(64).flex_none().child(button(t, "reply-send", "Send", (_e, cx) => this.sendReply(cx)))),
+        ]),
+    ];
     const report = this.report && framed(t, v_flex()
       .gap(SPACE.half)
       .p(SPACE.one)
       .child(h_flex().justify_between().gap(SPACE.one)
-        .child(div().min_w(0).truncate().text_color(c.text).child(`${ci ? "CI REPORT" : "TRANSMISSION"} · ${this.report.name}`))
+        .child(div().min_w(0).truncate().text_color(c.text).child(`${ci ? "CI REPORT" : this.report.blocked ? "RED ALERT" : "TRANSMISSION"} · ${this.report.name}`))
         .child(div().id("report-close").text_color(c.faint).hover((s) => s.text_color(c.interactive))
           .on_click((_e, cx) => {
             this.report = null;
@@ -439,6 +578,7 @@ export class Tad {
           })
           .child("×")))
       .when(Boolean(ci), (el) => el.children(ciBody))
+      .when(!ci && Boolean(this.report.blocked), (el) => el.children(needsYou))
       // Its flight log: each status and how long it lasted, newest first.
       .when(!ci && this.report.flight.length > 0, (el) => el.child(h_flex().flex_wrap().gap(SPACE.half)
         .children(this.report.flight.map((seg, i) => div()
