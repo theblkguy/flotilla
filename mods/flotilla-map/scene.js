@@ -5,6 +5,7 @@ import { SELECTED, REPORT, label, shipSprite, shipClass, departSprite, callsign,
 import { BEACONS_KEY, BEACON_WORDS, POLL_MS, fetchBeacon } from "./beacons.js";
 import { CARGO_KEY, CARGO_POLL_MS, crates, fetchCargo } from "./cargo.js";
 import { phase, PHASE_KEY } from "./demo.js";
+import { openSectorMenu } from "./sector-menu.js";
 import { PIXEL, MOTION, SPACE, colors, pulse, scenery, trafficOn, stillness, loop, frames } from "./tokens.js";
 
 // Sprite sizes on screen. art.py draws them at double detail, so most show
@@ -330,7 +331,8 @@ function ship(a, spot, t, { selected = false, plate = "name", motion = FLY, turn
     .transition("opacity", DEPART_SHRINK)
     .items_start()
     .tooltip(`${callsign(a)} · ${a.space_name} · ${name} · double-click to go there, right-click for more`)
-    .on_mouse_down("right", () => {
+    .on_mouse_down("right", (_e, cx) => {
+      cx.stop_propagation();
       openOverlay({ mod: "flotilla-map", props: { role: "ship-menu", address: a.address }, kind: "popup", at: "pointer", width: 240, height: 232 });
     })
     // One click selects the ship and asks TAD-OHW for a report; the second
@@ -408,8 +410,9 @@ function station(s, spot, t, beacon, load) {
     .top(spot.y)
     .w(STATION.w + 40)
     .items_center()
-    .tooltip(`Go to ${s.name}`)
+    .tooltip(`Go to ${s.name} · right-click for more`)
     .on_click(() => command("space.select", { id: s.id }))
+    .on_mouse_down("right", (_e, cx) => openSectorMenu(cx, s))
     .when(Boolean(beacon), (el) => el.child(beaconTag(t, beacon)))
     .when(Boolean(load?.files), (el) => el.child(cargoStack(load)))
     .child(image("mods/flotilla-map/station.svg").w(STATION.w).h(STATION.h))
@@ -850,6 +853,7 @@ export class Scene {
       .font_family(PIXEL)
       .text_size(16)
       .bg(c.space)
+      .on_mouse_down("right", (_e, cx) => openSectorMenu(cx))
       .on_size_change((size, cx) => {
         // Sizes arrive in window px; positions are written in zoom-1 px.
         const zoom = settings().zoom ?? 1;

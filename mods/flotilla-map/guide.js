@@ -61,6 +61,8 @@ export class Guide {
       ["Double-click a ship", "go to its tab"],
       ["Right-click a ship", "go, report, rename, interrupt or close"],
       ["Click a station", "switch to that sector"],
+      ["Right-click a sector or station", "start a mission there, or close the sector"],
+      ["Right-click the map or list", "switch sectors, or start one in a folder you choose"],
       ["« and »", "fold or open the sector list and TAD-OHW"],
       ["Hide map", "give the terminal the whole height"],
       ["Missions today", "open the day's mission debrief"],
@@ -145,7 +147,7 @@ const STEPS = [
   {
     title: "Getting around",
     art: [["ship-docked", 58, 22]],
-    text: "Click a ship to select it. Double-click to go to its tab. Right-click for more: rename, interrupt or close. Click a station to switch sectors.",
+    text: "Click a ship to select it. Double-click to go to its tab. Right-click for more: rename, interrupt or close. Click a station to switch sectors, or right-click it to start a mission there. Right-click the map to switch sectors or start a new one.",
   },
   {
     title: "Beacons and escorts",

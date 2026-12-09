@@ -1,9 +1,10 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, run, settings } from "herdr";
-import { missionName, fleetNow, sectorsNow, command } from "./fleet.js";
+import { missionName, fleetNow, sectorsNow, command, roman } from "./fleet.js";
 import { PIXEL, SPACE, colors, statusColor } from "./tokens.js";
 import { framed, button } from "./ui.js";
+import { openSectorMenu } from "./sector-menu.js";
 
 // The sidebar folds to a rail of numerals and opens back to the width it had.
 const RAIL_W = 56;
@@ -28,19 +29,6 @@ function toggleButton(t, id, glyph, tooltip, action) {
     .child(glyph);
 }
 
-const NUMERALS = [["X", 10], ["IX", 9], ["V", 5], ["IV", 4], ["I", 1]];
-
-function roman(n) {
-  let out = "";
-  for (const [glyph, value] of NUMERALS) {
-    while (n >= value) {
-      out += glyph;
-      n -= value;
-    }
-  }
-  return out;
-}
-
 function plural(n, word) {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
@@ -51,6 +39,8 @@ function sector(s, i, t, fleet) {
   const c = colors(t);
   const crew = fleet.filter((a) => a.space === s.id);
   return framed(t, v_flex()
+    .id(`sector-card-${s.id}`)
+    .on_mouse_down("right", (_e, cx) => openSectorMenu(cx, s))
     .gap(SPACE.half)
     .p(SPACE.one)
     .child(
@@ -90,6 +80,7 @@ function rail(t, sectors) {
       .text_color(s.status ? statusColor(t, s.status) : s.active ? c.interactive : c.quiet)
       .bg(s.active ? t.selected : c.chrome)
       .on_click(() => command("space.select", { id: s.id }))
+      .on_mouse_down("right", (_e, cx) => openSectorMenu(cx, s))
       .child(roman(i + 1)));
 }
 
@@ -117,6 +108,7 @@ export class Sectors {
         this.width = size.width / (settings().zoom ?? 1);
         cx.notify();
       })
+      .on_mouse_down("right", (_e, cx) => openSectorMenu(cx))
       .child(narrow
         ? toggleButton(t, "sidebar-open", "»", "Open the sector list", unfold)
         : h_flex().gap(SPACE.one).items_center()

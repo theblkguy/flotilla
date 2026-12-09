@@ -19,6 +19,21 @@ export function sectorsNow() {
   return demoOn() ? demoSpaces(Date.now()) : spaces();
 }
 
+// Sectors are numbered in Roman numerals: the sector list, its folded rail
+// and the sector menu.
+const NUMERALS = [["X", 10], ["IX", 9], ["V", 5], ["IV", 4], ["I", 1]];
+
+export function roman(n) {
+  let out = "";
+  for (const [glyph, value] of NUMERALS) {
+    while (n >= value) {
+      out += glyph;
+      n -= value;
+    }
+  }
+  return out;
+}
+
 // Helpers are terminals an agent started (`hc run`), still running.
 export function helpersNow(fleet) {
   if (demoOn()) return demoHelpers(Date.now());
