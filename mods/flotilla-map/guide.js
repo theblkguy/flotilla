@@ -1,0 +1,208 @@
+import { div, image } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
+import { theme, run, closeOverlay, openOverlay, setShared } from "herdr";
+import { PIXEL, SPACE, colors } from "./tokens.js";
+import { framed, button } from "./ui.js";
+import { BEACON_WORDS } from "./beacons.js";
+
+// Set once someone finishes or skips the tour, so it only opens by itself the
+// first time. Shared state is saved across restarts and every copy sees it.
+export const TOUR_DONE = "flotilla.tour-done";
+
+const ART = "mods/flotilla-map";
+
+export function openGuide() {
+  openOverlay({ mod: "flotilla-map", props: { role: "guide" }, kind: "dialog", width: 640, height: 600 });
+}
+
+export function openTour() {
+  openOverlay({ mod: "flotilla-map", props: { role: "tour" }, kind: "dialog", width: 560, height: 440 });
+}
+
+function sprite(name, w, h) {
+  return image(`${ART}/${name}.svg`).w(w).h(h).flex_none();
+}
+
+// A row of the legend: a picture beside what it means.
+function entry(t, picture, title, text) {
+  const c = colors(t);
+  return h_flex().gap(SPACE.two).items_center()
+    .child(h_flex().w(108).flex_none().justify_center().child(picture))
+    .child(v_flex().flex_1().min_w(0)
+      .child(div().text_color(c.text).child(title))
+      .child(div().text_color(c.quiet).child(text)));
+}
+
+function section(t, title, rows) {
+  const c = colors(t);
+  return v_flex().gap(SPACE.one)
+    .child(div().text_color(c.heading).child(title))
+    .child(framed(t, v_flex().gap(SPACE.one).p(SPACE.one).children(rows)));
+}
+
+function beaconSample(t, kind) {
+  const c = colors(t);
+  const color = { review: c.quiet, running: c.status.working, failed: c.status.blocked, ready: c.status.done }[kind];
+  return h_flex().gap(SPACE.half).items_center().px(SPACE.half).border(1).border_color(color).text_color(color)
+    .child(div().size(SPACE.one).bg(color)).child(BEACON_WORDS[kind]);
+}
+
+// The field guide: what everything on the map means, and how to drive it.
+export class Guide {
+  constructor(_cx, props) {
+    this.overlay = props.overlay;
+  }
+
+  render() {
+    const t = theme();
+    const c = colors(t);
+    const controls = [
+      ["Click a ship", "select it and ask TAD-OHW for a report"],
+      ["Double-click a ship", "go to its tab"],
+      ["Right-click a ship", "go, report, rename, interrupt or close"],
+      ["Click a station", "switch to that sector"],
+      ["« and »", "fold or open the sector list and TAD-OHW"],
+      ["Hide map", "give the terminal the whole height"],
+    ];
+    return v_flex()
+      .id("flotilla-guide")
+      .size_full()
+      .gap(SPACE.two)
+      .p(SPACE.two)
+      .font_family(PIXEL)
+      .text_size(16)
+      .bg(c.chrome)
+      .child(h_flex().items_center()
+        .child(div().flex_1().text_color(c.text).child("FIELD GUIDE"))
+        .child(div().id("guide-close").px(SPACE.half).text_color(c.faint).hover((s) => s.text_color(c.interactive))
+          .on_click(() => closeOverlay(this.overlay)).child("×")))
+      .child(v_flex().id("guide-body").flex_1().min_h(0).gap(SPACE.two).overflow_y_scrollbar()
+        .child(section(t, "SHIPS: ONE PER AGENT", [
+          entry(t, sprite("ship-flight", 58, 22), "In flight", "The agent is working. Its lights glow cyan."),
+          entry(t, sprite("ship-alert", 58, 22), "Red alert", "The agent needs your input. It shows HELP! and TAD-OHW sounds the klaxon."),
+          entry(t, sprite("ship-delivered", 58, 22), "Delivered", "It finished while you weren't looking and parks at L1LY."),
+          entry(t, sprite("ship-docked", 58, 22), "Docked", "Idle, waiting beside its sector's station."),
+          entry(t, sprite("escort-working", 20, 12), "Escort probes", "An agent's helpers (sub-agents, dev servers, test runs) orbit its ship."),
+          entry(t, h_flex().gap(SPACE.half).child(sprite("ship-lance-docked", 29, 11)).child(sprite("ship-skiff-docked", 29, 11)), "Ship classes",
+            "Claude Code flies a Dart, Codex a Lance and other agents a Skiff. Hover a ship for its callsign."),
+        ]))
+        .child(section(t, "THE MAP", [
+          entry(t, sprite("station", 57, 45), "Stations are sectors", "Each Herdr space is a sector. Its tabs are missions."),
+          entry(t, sprite("hall", 98, 42), "L1LY", "Deliveries wait here until you review them."),
+          entry(t, v_flex().gap(SPACE.half).items_center().child(beaconSample(t, "failed")).child(beaconSample(t, "ready")),
+            "Pull request beacons", "Above a station: in review, checks running, CI failed or ready. Click a failed one to see which checks failed, or any other to open the PR."),
+          entry(t, v_flex().gap(1).child(sprite("crate", 18, 14)).child(sprite("crate", 18, 14)), "Cargo",
+            "Crates beside a station are its folder's uncommitted changes, one per five files. Commit and TAD-OHW logs the cargo as secured."),
+        ]))
+        .child(section(t, "TAD-OHW", [
+          entry(t, sprite("tad-calm", 51, 69), "Your ship's computer",
+            "He logs fleet news, speaks alerts and deliveries, and briefs you on what happened while you were away. Click his portrait for the selected ship's latest messages and flight log."),
+        ]))
+        .child(section(t, "CONTROLS", controls.map(([what, does]) =>
+          h_flex().gap(SPACE.two)
+            .child(div().w(200).flex_none().text_color(c.text).child(what))
+            .child(div().flex_1().text_color(c.quiet).child(does))))))
+      .child(h_flex().gap(SPACE.one)
+        .child(button(t, "guide-tour", "Take the tour", () => {
+          closeOverlay(this.overlay);
+          openTour();
+        }))
+        .child(button(t, "guide-settings", "Settings", () => {
+          closeOverlay(this.overlay);
+          run("app.settings");
+        }))
+        .child(button(t, "guide-done", "Close", () => closeOverlay(this.overlay))));
+  }
+}
+
+const STEPS = [
+  {
+    title: "Welcome to the Flotilla",
+    art: [["tad-happy", 51, 69], ["ship-flight", 58, 22]],
+    text: "Every coding agent you run is a probe ship on this star map. TAD-OHW, the frog who runs the radio aboard L1LY, keeps you posted.",
+  },
+  {
+    title: "Sectors and missions",
+    art: [["station", 57, 45]],
+    text: "Each Herdr space is a sector with its own station, listed on the left. Its tabs are missions. Click « to fold the list when you need more space.",
+  },
+  {
+    title: "Reading a ship",
+    art: [["ship-flight", 58, 22], ["ship-alert", 58, 22], ["ship-delivered", 58, 22], ["ship-docked", 58, 22]],
+    text: "In flight means working. Red alert means it needs you. Delivered means it finished while you were away. Docked means idle. The top bar counts each.",
+  },
+  {
+    title: "L1LY",
+    art: [["hall", 147, 63]],
+    text: "Finished work parks here and the hall counts what's awaiting review. Look at a delivered agent and its ship flies home.",
+  },
+  {
+    title: "TAD-OHW",
+    art: [["tad-calm", 51, 69]],
+    text: "He sits beside your terminal, logs what changes, and can say alerts and deliveries out loud. Click his portrait for a report on the selected ship.",
+  },
+  {
+    title: "Getting around",
+    art: [["ship-docked", 58, 22]],
+    text: "Click a ship to select it. Double-click to go to its tab. Right-click for more: rename, interrupt or close. Click a station to switch sectors.",
+  },
+  {
+    title: "Beacons and escorts",
+    art: [["escort-working", 20, 12], ["escort-idle", 20, 12], ["escort-done", 20, 12]],
+    text: "A beacon over a station shows its branch's pull request: in review, checks, CI failed or ready. Small escorts around a ship are its helpers.",
+  },
+  {
+    title: "Make it yours",
+    art: [["tad-happy", 51, 69]],
+    text: "In Settings > Look: turn on Demo fleet to watch a fleet in action, give TAD-OHW a voice, or pick the terminal font. The ? in the top bar opens the field guide any time.",
+  },
+];
+
+// A first-time walk through the layout, one step at a time.
+export class Tour {
+  constructor(_cx, props) {
+    this.overlay = props.overlay;
+    this.step = 0;
+  }
+
+  finish() {
+    setShared(TOUR_DONE, true);
+    closeOverlay(this.overlay);
+  }
+
+  render() {
+    const t = theme();
+    const c = colors(t);
+    const step = STEPS[this.step];
+    const last = this.step === STEPS.length - 1;
+    const go = (to) => (_e, cx) => {
+      this.step = to;
+      cx.notify();
+    };
+    return v_flex()
+      .id("flotilla-tour")
+      .size_full()
+      .gap(SPACE.two)
+      .p(SPACE.two)
+      .font_family(PIXEL)
+      .text_size(16)
+      .bg(c.chrome)
+      .child(h_flex().items_center()
+        .child(div().flex_1().text_color(c.faint).child(`${this.step + 1} / ${STEPS.length}`))
+        .child(div().id("tour-skip").text_color(c.faint).hover((s) => s.text_color(c.interactive))
+          .on_click(() => this.finish()).child("Skip")))
+      .child(framed(t, h_flex().h(120).gap(SPACE.two).items_center().justify_center().bg(c.space)
+        .children(step.art.map(([name, w, h]) => sprite(name, w, h)))))
+      .child(div().text_color(c.text).child(step.title))
+      .child(div().flex_1().text_color(c.quiet).child(step.text))
+      .child(h_flex().gap(SPACE.half).justify_center().children(STEPS.map((_, i) =>
+        div().size(SPACE.one).bg(i === this.step ? c.interactive : c.frame))))
+      .child(h_flex().gap(SPACE.one)
+        .when(this.step > 0, (el) => el.child(button(t, "tour-back", "Back", go(this.step - 1))))
+        .when(last, (el) => el.child(button(t, "tour-settings", "Open Settings", () => {
+          this.finish();
+          run("app.settings");
+        })))
+        .child(button(t, "tour-next", last ? "Finish" : "Next", last ? () => this.finish() : go(this.step + 1))));
+  }
+}

@@ -1,0 +1,511 @@
+import { div, image } from "gpui-kit";
+import { h_flex, v_flex, ScrollHandle } from "gpui-base";
+import { theme, hc, exec, run, settings, shared, setShared, layoutOptions, checking, playSound, window as appWindow } from "herdr";
+import { SELECTED, REPORT, WORDS, Log, callsign, label, missionName, selectedShip, starfield, clock, elapsed, fleetNow, sectorsNow, helpersNow, beaconsNow, cargoNow, command, openUrl, demoOn, visible } from "./fleet.js";
+import { DEMO_TRANSMISSION } from "./demo.js";
+import { PIXEL, MOTION, SPACE, colors, pulse, loop } from "./tokens.js";
+import { framed, button } from "./ui.js";
+
+const LOG_SIZE = 8;
+// His 34x46 sprite at 3x, in a frame with room to bob.
+const SPRITE = { w: 102, h: 138 };
+const FRAME_H = 156;
+const PORTRAIT_W = 118;
+const MOODS = {
+  alert: "RED ALERT",
+  happy: "PAYLOAD READY",
+  busy: "MONITORING",
+  calm: "STANDING BY",
+};
+// His panel folds to a narrow strip and opens back to the width it had.
+const FOLDED_W = 56;
+const OPEN_W = 340;
+const WIDTH_KEY = "flotilla.tad-width";
+const SMALL_SPRITE = { w: 34, h: 46 };
+
+// A report shows the agent's last few messages, newest first, each cut to
+// a readable length.
+const REPORT_MESSAGES = 3;
+const MESSAGE_CHARS = 280;
+const MESSAGE_START = /^\s*(⏺|●|•|※)\s?/;
+const TOOL_NOISE = /^(Ran|Read|Wrote|Edited|Updated|Searched|Listed|Found|Called)\b.*\b(commands?|files?|patterns?|tools?)\b/i;
+// TAD-OHW's voice: macOS's classic computer voice, a touch slow and flat. He
+// says one thing at a time, at most once a minute, most urgent first. News
+// that comes in while he's quiet only goes in the log.
+const VOICE = ["-v", "Fred", "-r", "170"];
+const SPEAK_GAP_MS = 60000;
+const SPEAK_ORDER = ["blocked", "done", "working", "launch", "idle"];
+// The Flotilla's own alert sounds (Settings > Look > Flotilla sounds): a chime for a
+// delivery, a klaxon when something needs you.
+const SOUNDS = { done: "mods/flotilla-map/sounds/delivered.mp3", blocked: "mods/flotilla-map/sounds/red-alert.mp3" };
+const SOUND_GAP_MS = 2000;
+// Coming back to the window after at least this long gets a briefing.
+const AWAY_MIN_MS = 3 * 60000;
+const BRIEFING_ITEMS = 5;
+// A spoken recap is the first sentence or two of the agent's latest recap or
+// message, kept short enough to listen to.
+const RECAP_SPOKEN_CHARS = 180;
+
+// TAD-OHW is pleased while deliveries wait at the hall, until you review them.
+function mood(fleet) {
+  if (fleet.some((a) => a.status === "blocked")) return "alert";
+  if (fleet.some((a) => a.status === "done")) return "happy";
+  if (fleet.some((a) => a.status === "working")) return "busy";
+  return "calm";
+}
+
+// Lines that are mostly box-drawing, like Claude Code's dividers, which can
+// carry a label ("──── #123 ─").
+function isRule(line) {
+  const chars = [...line.trim()];
+  return chars.filter((c) => "─━═-".includes(c)).length > chars.length * 0.7;
+}
+
+// The agent's own words from the bottom of its screen. Claude Code ends its
+// screen with divider rules, the input line (which may hold an unsent draft),
+// its mode line and a turn timer; hc adds a note when history is cut short.
+// None of that is part of the transmission.
+function isChrome(line) {
+  return isRule(line)
+    || /^\s*[❯>]/.test(line)
+    || /^\s*[⎿└]/.test(line)
+    || /auto mode|shift\+tab|esc to interrupt|⏵⏵|^\[hc\]|^\s*✻ |^\s*Tip:/.test(line);
+}
+
+// The agent's latest messages, newest first. A screen wraps each message
+// over several indented lines, so lines are joined back into whole messages:
+// one starts at a reply or recap marker (⏺ ● • ※) or after a blank line.
+// Tool summaries ("Ran 1 shell command") aren't messages and are dropped.
+function transmission(text) {
+  const messages = [];
+  let current = null;
+  const close = () => {
+    if (current) messages.push(current);
+    current = null;
+  };
+  for (const raw of text.split("\n")) {
+    const line = raw.trimEnd();
+    if (!line.trim() || isChrome(line)) {
+      close();
+      continue;
+    }
+    const start = line.match(MESSAGE_START);
+    if (start || !current) {
+      close();
+      const body = line.replace(MESSAGE_START, "").trim();
+      const recap = start?.[1] === "※";
+      current = { recap, text: recap ? body.replace(/^recap:\s*/i, "") : body };
+    } else {
+      current.text += ` ${line.trim()}`;
+    }
+  }
+  close();
+  return messages
+    .map((m) => ({ ...m, text: m.text.replace(/\(turn off recaps in \/config\)/, "").replace(/\s+/g, " ").trim() }))
+    .filter((m) => m.text && !TOOL_NOISE.test(m.text))
+    .slice(-REPORT_MESSAGES)
+    .reverse()
+    .map((m) => ({ ...m, text: m.text.length > MESSAGE_CHARS ? `${m.text.slice(0, MESSAGE_CHARS - 1).trimEnd()}…` : m.text }));
+}
+
+function requestReport(address) {
+  setShared(REPORT, { address, at: Date.now() });
+}
+
+// Something worth saying out loud from a written message: no paths, links or
+// code marks, and only its first sentence or two.
+function spoken(text) {
+  // A link or file path is said as "a link" or "a file", keeping the
+  // punctuation after it so the sentence it ends still ends.
+  const plain = text
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/https?:\/\/\S*?([.,;:!?]?)(?=\s|$)/g, "a link$1")
+    .replace(/\S*\/\S*?([.,;:!?]?)(?=\s|$)/g, "a file$1")
+    .replace(/\s+([.,;:!?])/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  const sentences = plain.match(/[^.!?]+[.!?]+/g) ?? [plain];
+  let said = "";
+  for (const sentence of sentences.slice(0, 2)) {
+    if ((said + sentence).length > RECAP_SPOKEN_CHARS && said) break;
+    said += sentence;
+  }
+  return said.trim();
+}
+
+function plural(n, word) {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
+
+function duration(minutes) {
+  return minutes >= 60 ? `${Math.floor(minutes / 60)}h${minutes % 60}m` : `${minutes}m`;
+}
+
+// What happened while you were away: counts first, then the newest events.
+// Deliveries and alerts are an agent's; CI failures are a sector's beacon.
+function briefing(events, fleet, awayMs) {
+  const delivered = events.filter((e) => e.kind === "done" && e.address).length;
+  const alerts = events.filter((e) => e.kind === "blocked" && e.address).length;
+  const ciFailed = events.filter((e) => e.kind === "blocked" && !e.address).length;
+  const waiting = fleet.filter((a) => a.status === "blocked").length;
+  const parts = [
+    delivered && plural(delivered, "delivery").replace("deliverys", "deliveries"),
+    alerts && plural(alerts, "alert"),
+    ciFailed && `CI failed ${ciFailed === 1 ? "once" : `${ciFailed} times`}`,
+  ].filter(Boolean);
+  return {
+    minutes: Math.round(awayMs / 60000),
+    summary: parts.length ? parts.join(" · ") : "All quiet. Nothing new.",
+    waiting,
+    items: events.filter((e) => ["done", "blocked"].includes(e.kind)).slice(0, BRIEFING_ITEMS),
+    spoken: parts.length ? `Welcome back. ${parts.join(", ")}.${waiting ? ` ${plural(waiting, "probe")} ${waiting === 1 ? "needs" : "need"} your input.` : ""}` : null,
+  };
+}
+
+export class Tad {
+  constructor(cx) {
+    this.width = OPEN_W;
+    // When the panel was folded, so the strip can count updates since then.
+    this.foldedAt = null;
+    this.startLog();
+    // The report and the log scroll together under the portrait.
+    this.feed = ScrollHandle.new();
+    // Requests are made by other copies (a ship clicked on the map), so the
+    // panel checks for a new one rather than being called directly.
+    this.answered = shared(REPORT)?.at ?? 0;
+    cx.timer.every(400, (cx) => {
+      // Sounds and speech play even while the window is hidden: that's when
+      // they help most.
+      if (this.toPlay) {
+        playSound(this.toPlay);
+        this.toPlay = null;
+      }
+      if (this.toSay) {
+        exec("say", [...VOICE, this.toSay]).catch(() => null);
+        this.toSay = null;
+      }
+      if (this.toRecap) {
+        this.sayWithRecap(this.toRecap, cx);
+        this.toRecap = null;
+      }
+      if (!this.trackAway(cx)) return;
+      const request = shared(REPORT);
+      if (!request || request.at === this.answered) return;
+      this.answered = request.at;
+      if (request.sector) this.ciReport(request.sector, cx);
+      else this.fetchReport(request.address, cx);
+    });
+    // The selected ship's T+ counter only changes once a minute.
+    cx.timer.every(60000, (cx) => {
+      if (visible()) cx.notify();
+    });
+  }
+
+  // Switching the demo fleet on or off starts TAD-OHW's log and report over,
+  // so real and made-up updates never mix.
+  startLog() {
+    const fleet = fleetNow();
+    this.demo = demoOn();
+    this.log = new Log(fleet, helpersNow(fleet), beaconsNow(), cargoNow(), LOG_SIZE);
+    this.report = null;
+    this.spokeAt = 0;
+    this.toSay = null;
+    this.soundedAt = 0;
+    this.toPlay = null;
+    this.toRecap = null;
+    this.briefing = null;
+    this.awaySince = null;
+  }
+
+  // Notes when the window goes away and, if it was gone long enough, builds a
+  // briefing when it comes back. Returns whether the window is on screen.
+  trackAway(cx) {
+    const now = Date.now();
+    if (!visible()) {
+      this.awaySince ??= now;
+      return false;
+    }
+    if (this.awaySince !== null) {
+      const away = now - this.awaySince;
+      const from = this.awaySince;
+      this.awaySince = null;
+      if (away >= AWAY_MIN_MS) {
+        this.briefing = briefing(this.log.since(from), fleetNow(), away);
+        if (this.briefing.spoken && this.voiceOn()) this.toSay = this.briefing.spoken;
+        this.feed.scroll_to_item(0);
+        cx.notify();
+      }
+    }
+    return true;
+  }
+
+  voiceOn() {
+    return layoutOptions().tad_voice === true && !this.demo && !checking() && appWindow()?.platform === "macos";
+  }
+
+  // Says a delivery, then the agent's own latest recap (or message) from its
+  // screen, so you hear what finished without looking.
+  sayWithRecap({ address, say }, cx) {
+    cx.spawn(async () => {
+      const read = await hc(["read", address, "--lines", "40"]).catch(() => null);
+      const messages = read && read.code === 0 ? transmission(read.stdout) : [];
+      const latest = messages.find((m) => m.recap) ?? messages[0];
+      const recap = latest ? spoken(latest.text) : "";
+      exec("say", [...VOICE, recap ? `${say} Recap: ${recap}` : say]).catch(() => null);
+    });
+  }
+
+  // Picks the sound for the most urgent new event, when Flotilla sounds are on.
+  // Host calls started during a render don't run, so the timer plays it.
+  sound(events) {
+    const now = Date.now();
+    if (layoutOptions().flotilla_sounds === false || this.demo || checking() || now - this.soundedAt < SOUND_GAP_MS) return;
+    const kind = ["blocked", "done"].find((k) => events.some((e) => e.kind === k));
+    if (!kind) return;
+    this.soundedAt = now;
+    this.toPlay = SOUNDS[kind];
+  }
+
+  // Picks the most urgent new event to say out loud, when his voice is on.
+  // Host calls started during a render don't run, so the timer says it.
+  speak(events) {
+    const now = Date.now();
+    if (!this.voiceOn() || now - this.spokeAt < SPEAK_GAP_MS) return;
+    const line = events
+      .filter((e) => e.say)
+      .sort((a, b) => SPEAK_ORDER.indexOf(a.kind) - SPEAK_ORDER.indexOf(b.kind))[0];
+    if (!line) return;
+    this.spokeAt = now;
+    // A delivery comes with the agent's recap; anything else is said as is.
+    if (line.kind === "done" && line.address) this.toRecap = { address: line.address, say: line.say };
+    else this.toSay = line.say;
+  }
+
+  // A sector's failed pull request checks, from the beacon already polled.
+  ciReport(sectorId, cx) {
+    const beacon = beaconsNow()[sectorId];
+    if (!beacon) return;
+    this.report = { ci: beacon, name: `${beacon.sector} · PR #${beacon.number}`, at: Date.now() };
+    this.feed.scroll_to_item(0);
+    cx.notify();
+  }
+
+  fetchReport(address, cx) {
+    const a = fleetNow().find((x) => x.address === address);
+    if (!a) return;
+    const name = label(a);
+    const flight = this.log.flight(address, Date.now());
+    if (a.demo) {
+      this.report = { address, name, flight, messages: DEMO_TRANSMISSION, at: Date.now() };
+      this.feed.scroll_to_item(0);
+      cx.notify();
+      return;
+    }
+    cx.spawn(async (cx) => {
+      const read = await hc(["read", address, "--lines", "40"]).catch(() => null);
+      const messages = read && read.code === 0 ? transmission(read.stdout) : [];
+      this.report = { address, name, flight, messages, at: Date.now() };
+      // A new report is the first item in the feed; show it from its top.
+      this.feed.scroll_to_item(0);
+      cx.notify();
+    });
+  }
+
+  // The selected ship, beside TAD-OHW in his frame: who he's reporting on, with
+  // Go (to its tab) and Next (select and report on the next ship).
+  shipCard(t, fleet) {
+    const c = colors(t);
+    const a = selectedShip(fleet);
+    if (!a) return v_flex().flex_1().p(SPACE.one).justify_center().text_color(c.faint).child("No ships in the fleet.");
+    const status = c.status[a.status];
+    const tab = sectorsNow().flatMap((s) => s.tabs).find((x) => x.id === a.tab);
+    return v_flex()
+      .flex_1()
+      .min_w(0)
+      .gap(SPACE.half)
+      .p(SPACE.one)
+      .child(div().truncate().text_color(c.faint).child(`REPORTING ON · ${callsign(a)}`))
+      .child(div().truncate().text_color(c.text).child(label(a)))
+      .child(h_flex().gap(SPACE.half).items_center()
+        .child(div().size(SPACE.one).flex_none().bg(status))
+        .child(div().text_color(status).child(WORDS[a.status]))
+        .child(div().text_color(c.faint).child(elapsed(a.since, Date.now()))))
+      .child(div().truncate().text_color(c.quiet).child(`${a.space_name} · ${tab ? missionName(tab, fleet) : a.tab_name}`))
+      .child(div().flex_1())
+      .child(h_flex().gap(SPACE.half)
+        .child(button(t, "ship-go", "Go", () => command("agent.focus", { terminal: a.address })))
+        .child(button(t, "ship-next", "Next »", () => {
+          const next = fleet[(fleet.findIndex((x) => x.address === a.address) + 1) % fleet.length];
+          setShared(SELECTED, next.address);
+          requestReport(next.address);
+        })));
+  }
+
+  fold() {
+    localStorage.setItem(WIDTH_KEY, String(Math.round(this.width)));
+    run("layout.resize", { id: "tad", px: FOLDED_W });
+  }
+
+  unfold() {
+    run("layout.resize", { id: "tad", px: Number(localStorage.getItem(WIDTH_KEY)) || OPEN_W });
+  }
+
+  trackWidth(size, cx) {
+    this.width = size.width / (settings().zoom ?? 1);
+    cx.notify();
+  }
+
+  // Folded, TAD-OHW is a strip: his face, a light for his mood, and how many
+  // updates came in since you folded him. He still speaks.
+  strip(t, face, tint) {
+    const c = colors(t);
+    const unread = this.log.entries.filter((e) => e.at > this.foldedAt).length;
+    const light = div().size(SPACE.one).bg(tint);
+    return v_flex()
+      .id("flotilla-tad")
+      .size_full()
+      .items_center()
+      .gap(SPACE.one)
+      .py(SPACE.one)
+      .font_family(PIXEL)
+      .text_size(16)
+      .bg(c.chrome)
+      .on_size_change((size, cx) => this.trackWidth(size, cx))
+      .child(div().id("tad-open").text_color(c.faint).hover((s) => s.text_color(c.interactive))
+        .tooltip("Open TAD-OHW").on_click(() => this.unfold()).child("«"))
+      .child(div().id("tad-face").tooltip(`TAD-OHW: ${MOODS[face].toLowerCase()}`).on_click(() => this.unfold())
+        .child(image(`mods/flotilla-map/tad-${face}.svg`).w(SMALL_SPRITE.w).h(SMALL_SPRITE.h)))
+      .child(face === "alert" ? pulse(light, "urgent") : face === "happy" ? pulse(light, "ambient") : light)
+      .when(unread > 0, (el) => el.child(div().text_color(c.text).tooltip(`${unread} new ${unread === 1 ? "update" : "updates"}`).child(`${unread}`)));
+  }
+
+  render() {
+    const t = theme();
+    const c = colors(t);
+    if (demoOn() !== this.demo) this.startLog();
+    const fleet = fleetNow();
+    const events = this.log.track(fleet, helpersNow(fleet), beaconsNow(), cargoNow());
+    this.sound(events);
+    this.speak(events);
+    const face = mood(fleet);
+    const tint = { alert: c.status.blocked, happy: c.status.done, busy: c.status.working, calm: c.quiet }[face];
+    const kindColor = { done: c.status.done, blocked: c.status.blocked, working: c.status.working };
+    const moodWord = div().text_color(tint).child(MOODS[face]);
+
+    // Too narrow for the panel (folded, or dragged small): the strip.
+    if (this.width < 160) {
+      this.foldedAt ??= Date.now();
+      return this.strip(t, face, tint);
+    }
+    this.foldedAt = null;
+
+    const portrait = div()
+      .id("tad-portrait")
+      .relative()
+      .w(PORTRAIT_W)
+      .h_full()
+      .flex_none()
+      .overflow_hidden()
+      .bg(c.space)
+      .hover((s) => s.bg(t.hover))
+      .tooltip("Ask TAD-OHW for a report on the selected ship")
+      .on_click(() => {
+        const a = selectedShip(fleet);
+        if (a) requestReport(a.address);
+      })
+      .children(starfield(PORTRAIT_W, FRAME_H, c.faint, 40))
+      .child(h_flex().absolute().left(0).top(0).size_full().items_center().justify_center()
+        .child(loop(image(`mods/flotilla-map/tad-${face}.svg`).w(SPRITE.w).h(SPRITE.h),
+          "top", { from: 0, to: face === "alert" ? -6 : -3, period: face === "alert" ? MOTION.urgent : MOTION.ambient })));
+
+    const ci = this.report?.ci;
+    const ciBody = ci && [
+      div().text_color(c.status.blocked).child(ci.kind === "failed" ? `${plural(ci.failures.length, "check")} failed` : "Checks are passing now."),
+      ...ci.failures.map((f, i) => div().id(`ci-check-${i}`).text_color(c.text)
+        .when(Boolean(f.url), (el) => el.hover((s) => s.text_color(c.interactive)).on_click(() => openUrl(f.url)))
+        .child(`× ${f.name}`)),
+      div().id("ci-open").text_color(c.faint).when(Boolean(ci.url), (el) => el.hover((s) => s.text_color(c.interactive)).on_click(() => openUrl(ci.url)))
+        .child(`${clock(this.report.at)} · open PR »`),
+    ];
+    const report = this.report && framed(t, v_flex()
+      .gap(SPACE.half)
+      .p(SPACE.one)
+      .child(h_flex().justify_between().gap(SPACE.one)
+        .child(div().min_w(0).truncate().text_color(c.text).child(`${ci ? "CI REPORT" : "TRANSMISSION"} · ${this.report.name}`))
+        .child(div().id("report-close").text_color(c.faint).hover((s) => s.text_color(c.interactive))
+          .on_click((_e, cx) => {
+            this.report = null;
+            cx.notify();
+          })
+          .child("×")))
+      .when(Boolean(ci), (el) => el.children(ciBody))
+      // Its flight log: each status and how long it lasted, newest first.
+      .when(!ci && this.report.flight.length > 0, (el) => el.child(h_flex().flex_wrap().gap(SPACE.half)
+        .children(this.report.flight.map((seg, i) => div()
+          .text_color(i === 0 ? c.status[seg.status] ?? c.quiet : c.faint)
+          .child(`${i > 0 ? "‹ " : ""}${WORDS[seg.status] ?? seg.status} ${duration(seg.minutes)}`)))))
+      // The latest message leads in full strength; earlier ones step back.
+      .when(!ci, (el) => el.children(this.report.messages.length
+        ? this.report.messages.map((m, i) => v_flex()
+          .child(div().text_color(c.faint).child(
+            [i === 0 ? "LATEST" : "EARLIER", m.recap ? "RECAP" : null].filter(Boolean).join(" · ")))
+          .child(div().text_color(i === 0 ? c.text : c.quiet).opacity(i === 0 ? 1 : 0.8).child(m.text)))
+        : [div().text_color(c.faint).child("[No signal.]")]))
+      .when(!ci, (el) => el.child(div().id("report-go").text_color(c.faint).hover((s) => s.text_color(c.interactive))
+        .on_click(() => command("agent.focus", { terminal: this.report.address }))
+        .child(`${clock(this.report.at)} · go to ship »`))));
+
+    const b = this.briefing;
+    const briefingCard = b && framed(t, v_flex()
+      .gap(SPACE.half)
+      .p(SPACE.one)
+      .child(h_flex().justify_between().gap(SPACE.one)
+        .child(div().text_color(c.heading).child(`WHILE YOU WERE AWAY · ${duration(b.minutes)}`))
+        .child(div().id("briefing-close").text_color(c.faint).hover((s) => s.text_color(c.interactive))
+          .on_click((_e, cx) => {
+            this.briefing = null;
+            cx.notify();
+          })
+          .child("×")))
+      .child(div().text_color(c.text).child(b.summary))
+      .when(b.waiting > 0, (el) => el.child(div().text_color(c.status.blocked).child(`${plural(b.waiting, "probe")} waiting on you`)))
+      .children(b.items.map((e, i) => div()
+        .id(`briefing-${i}`)
+        .text_color(kindColor[e.kind] ?? c.quiet)
+        .when(Boolean(e.address), (el) => el.hover((s) => s.text_color(c.interactive))
+          .on_click(() => command("agent.focus", { terminal: e.address })))
+        .child(`${clock(e.at)} ${e.text}`))));
+
+    return v_flex()
+      .id("flotilla-tad")
+      .size_full()
+      .gap(SPACE.one)
+      .p(SPACE.one)
+      .font_family(PIXEL)
+      .text_size(16)
+      .bg(c.chrome)
+      .on_size_change((size, cx) => this.trackWidth(size, cx))
+      .child(
+        h_flex().gap(SPACE.one).items_center()
+          .child(div().flex_1().text_color(c.heading).child("TAD-OHW"))
+          // His mood word only pulses when he has news for you.
+          .child(face === "alert" ? pulse(moodWord, "urgent") : face === "happy" ? pulse(moodWord, "ambient") : moodWord)
+          .child(div().id("tad-fold").px(SPACE.half).text_color(c.faint).hover((s) => s.text_color(c.interactive))
+            .tooltip("Fold TAD-OHW").on_click(() => this.fold()).child("»")))
+      .child(framed(t, h_flex().h(FRAME_H).child(portrait).child(this.shipCard(t, fleet))))
+      .child(
+        v_flex().id("tad-feed").flex_1().min_h(0).gap(SPACE.one).overflow_y_scrollbar().track_scroll(this.feed)
+          .when(Boolean(briefingCard), (el) => el.child(briefingCard))
+          .when(Boolean(report), (el) => el.child(report))
+          .children(this.log.entries.map((entry, i) =>
+            div()
+              .id(`tad-line-${i}`)
+              .text_color(i === 0 ? (kindColor[entry.kind] ?? c.text) : c.quiet)
+              .opacity(i < 3 ? 1 : 0.6)
+              .when(Boolean(entry.address), (el) =>
+                el.hover((s) => s.text_color(c.interactive)).on_click(() => command("agent.focus", { terminal: entry.address })))
+              .when(Boolean(entry.sector), (el) =>
+                el.hover((s) => s.text_color(c.interactive)).on_click((_e, cx) => this.ciReport(entry.sector, cx)))
+              .child(`${clock(entry.at)} ${entry.text}`))));
+  }
+}

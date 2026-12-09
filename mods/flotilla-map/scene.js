@@ -1,0 +1,857 @@
+import { div, image } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
+import { theme, settings, shared, setShared, openOverlay, checking } from "herdr";
+import { SELECTED, REPORT, label, shipSprite, shipClass, departSprite, callsign, starfield, fleetNow, sectorsNow, helpersNow, beaconsNow, cargoNow, command, openUrl, visible, demoOn } from "./fleet.js";
+import { BEACONS_KEY, BEACON_WORDS, POLL_MS, fetchBeacon } from "./beacons.js";
+import { CARGO_KEY, CARGO_POLL_MS, crates, fetchCargo } from "./cargo.js";
+import { phase, PHASE_KEY } from "./demo.js";
+import { PIXEL, MOTION, SPACE, colors, pulse, scenery, trafficOn, stillness, loop, frames } from "./tokens.js";
+
+// Sprite sizes on screen. art.py draws them at double detail, so most show
+// at 1.5x their pixel grid to stay the same size on the map.
+const STATION = { w: 57, h: 45 };
+// Crates stand beside a station, above its nameplate.
+const CRATE = { w: 18, h: 14 };
+const NAMEPLATE_H = 20;
+// L1LY shows at 2x: it's the map's centerpiece.
+const HALL = { w: 196, h: 84 };
+// The hall and the two label lines under it.
+const HALL_BLOCK = HALL.h + 44;
+const SHIP = { w: 58, h: 22 };
+// Ships are spaced by their name labels, which are wider than the sprites.
+const LABEL_W = 140;
+const FLY = { duration: 1800, easing: "ease-in-out" };
+// A departing ship turns toward a random point in space and dwindles into
+// the distance there, off on a new mission. It flies a straight line, so its
+// turned sprite and warp streaks lie exactly along its path; shrinking late
+// (ease-in) keeps it big while it travels. It is pruned once it's gone.
+const DEPART_MS = 3200;
+const DEPART_ALONG = { duration: DEPART_MS, easing: "ease-in-out" };
+// Full size for most of the trip, then shrink and fade over the last stretch.
+const DEPART_SHRINK = { duration: 1400, delay: DEPART_MS - 1400, easing: "ease-in" };
+
+function clamp(value, low, high) {
+  return Math.max(low, Math.min(high, value));
+}
+
+const LATTICE = 176;
+
+// The map's zones. Stations keep to a region on the left; L1LY and
+// the Lattice own the right. Everything is placed relative to these, so
+// the map holds together at any size and any number of sectors.
+function zones(width, height) {
+  return {
+    stations: { x: width * 0.04, y: height * 0.2, w: width * 0.44, h: height * 0.66 },
+    hall: { x: width * 0.7 - HALL.w / 2, y: Math.max(28, height * 0.12) },
+    lattice: { x: width * 0.6, y: Math.max(height * 0.62, height - 150) },
+  };
+}
+
+// Stations fill their region as a grid with as many columns as its shape
+// suits, every other row and column nudged so it reads as space, not a table.
+function chart(width, height, sectors) {
+  const zone = zones(width, height);
+  const region = zone.stations;
+  const n = Math.max(1, sectors.length);
+  const cols = Math.min(n, Math.max(1, Math.ceil(Math.sqrt((n * region.w) / region.h / 1.6))));
+  const rows = Math.ceil(n / cols);
+  const cell = { w: region.w / cols, h: region.h / rows };
+  const stations = new Map(sectors.map((s, i) => {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const x = region.x + cell.w * (col + 0.5) - STATION.w / 2 + (row % 2 ? cell.w * 0.15 : 0);
+    const y = region.y + cell.h * (row + 0.5) - STATION.h / 2 + (col % 2 ? cell.h * 0.12 : -cell.h * 0.12);
+    return [s.id, { x, y: clamp(y, 40, height - STATION.h - 40) }];
+  }));
+  return { ...zone, stations };
+}
+
+// Room above a station for its pull request beacon.
+const BEACON_H = 24;
+
+function overlaps(a, b) {
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+// A HELP! or DELIVERED! tag stands this far above the hull.
+const TAG_H = 22;
+
+// What a ship covers on the map: its hull and the name plate under it, and
+// its tag above when it has one.
+function shipBox(spot, tagged) {
+  const top = tagged ? TAG_H : 0;
+  return { x: spot.x, y: spot.y - top, w: LABEL_W, h: SHIP.h + 26 + top };
+}
+
+// Where settle tries a crowded ship instead, nearest first: half a label
+// across or a row up or down at a time. Rows are cheaper than columns, so a
+// ship stays near the line its status put it on.
+const ROW_H = 26;
+const NUDGES = [];
+for (let col = -3; col <= 3; col++) {
+  for (let row = -8; row <= 8; row++) NUDGES.push({ dx: (col * LABEL_W) / 2, dy: row * ROW_H });
+}
+NUDGES.sort((a, b) => Math.hypot(a.dx, a.dy * 2) - Math.hypot(b.dx, b.dy * 2));
+
+// Moves each ship off anything it would cover: stations and their names, the
+// hall, the Lattice and ships already placed. It takes the nearest free spot,
+// so ships stay near where their status put them. If the map is truly full,
+// a ship keeps its spot rather than leaving the map.
+function settle(spots, tagged, map, width, height) {
+  const taken = [
+    // A beacon tag can be wider than the station, so a station keeps a label's width clear.
+    ...[...map.stations.values()].map((st) => ({ x: st.x - 20, y: st.y - BEACON_H, w: Math.max(STATION.w + 40, LABEL_W), h: STATION.h + 24 + BEACON_H })),
+    { x: map.hall.x, y: map.hall.y, w: HALL.w, h: HALL_BLOCK },
+    { x: map.lattice.x, y: map.lattice.y, w: LATTICE, h: LATTICE },
+  ];
+  const bottom = height - SHIP.h - 22;
+  const settled = new Map();
+  const right = width - SHIP.w - 70;
+  const top = 30;
+  for (const [address, wanted] of spots) {
+    const tag = tagged.has(address);
+    const fits = (spot) => spot.x >= 4 && spot.x <= right && spot.y - (tag ? TAG_H : 0) >= top && spot.y <= bottom
+      && !taken.some((box) => overlaps(shipBox(spot, tag), box));
+    const near = NUDGES.map(({ dx, dy }) => ({ x: wanted.x + dx, y: wanted.y + dy })).find(fits);
+    // On a crowded map the nearby spots can all be taken: then the nearest
+    // free spot anywhere on the map.
+    const anywhere = () => {
+      const spots = [];
+      for (let x = 4; x <= right; x += LABEL_W / 2) {
+        for (let y = top + TAG_H; y <= bottom; y += ROW_H) spots.push({ x, y });
+      }
+      return spots
+        .filter(fits)
+        .sort((a, b) => Math.hypot(a.x - wanted.x, a.y - wanted.y) - Math.hypot(b.x - wanted.x, b.y - wanted.y))[0];
+    };
+    const free = near ?? anywhere();
+    const spot = free ?? wanted;
+    taken.push(shipBox(spot, tag));
+    settled.set(address, spot);
+  }
+  return settled;
+}
+
+// Where each ship should be. Docked ships line up beside their station,
+// ships in flight head out toward the hall, ships needing help hover over
+// their station, and deliveries park under L1LY.
+function berths(fleet, map, width, height) {
+  const counts = new Map();
+  const next = (key) => {
+    const k = counts.get(key) ?? 0;
+    counts.set(key, k + 1);
+    return k;
+  };
+  const spots = new Map();
+  for (const a of fleet) {
+    const home = map.stations.get(a.space) ?? { x: 20, y: height / 2 };
+    let x;
+    let y;
+    if (a.status === "done") {
+      const k = next("hall");
+      x = map.hall.x - 100 + (k % 3) * LABEL_W;
+      y = map.hall.y + HALL_BLOCK + 26 + Math.floor(k / 3) * 46;
+    } else if (a.status === "blocked") {
+      const k = next(`${a.space}:blocked`);
+      x = home.x - 4 + k * LABEL_W;
+      y = home.y - 58;
+    } else if (a.status === "working") {
+      const k = next(`${a.space}:working`);
+      const f = 0.3 + 0.18 * (k % 3);
+      x = home.x + (map.hall.x - home.x) * f;
+      y = home.y + (map.hall.y - home.y) * f + (k % 2 ? 34 : -6);
+    } else {
+      const k = next(`${a.space}:idle`);
+      x = home.x + STATION.w + 34 + Math.floor(k / 3) * LABEL_W;
+      y = home.y - 14 + (k % 3) * 44;
+    }
+    spots.set(a.address, { x: clamp(x, 4, width - SHIP.w - 70), y: clamp(y, 30, height - SHIP.h - 22) });
+  }
+  const tagged = new Set(fleet.filter((a) => a.status === "blocked" || a.status === "done").map((a) => a.address));
+  return settle(spots, tagged, map, width, height);
+}
+
+function bubble(t, text, color, urgency) {
+  const bubbleEl = div()
+    .absolute()
+    .top(-22)
+    .left(0)
+    .px(SPACE.half)
+    .bg(colors(t).panel)
+    .border(1)
+    .border_color(color)
+    .text_color(color)
+    .whitespace_nowrap()
+    .child(text);
+  return pulse(bubbleEl, urgency);
+}
+
+// A name drawn over the scenery, on a dark plate so it stays legible.
+function nameplate(t, text, color, maxWidth) {
+  return div().max_w(maxWidth).truncate().px(SPACE.half).bg(colors(t).plate).text_color(color).child(text);
+}
+
+// The hull image's box is square so a ship turned to any heading fits.
+// Images keep their aspect, so the flat ship still draws at 58x22, and the
+// box overhangs its 58x22 slot so ships take no extra room. Live ships
+// declare the size transitions too: GPUI only animates later changes to a
+// property an element already declared, and departingShip shrinks it.
+const HULL_BOX = { w: 58, h: 58 };
+
+// The hull stays centered on its slot at any size, so a departing ship
+// shrinks in place on its path instead of sliding off it.
+function hullSlot(address, sprite, size) {
+  return div().relative().w(SHIP.w).h(SHIP.h).flex_none()
+    .child(image(sprite).id(`hull-${address}`).absolute().left((SHIP.w - size.w) / 2).top((SHIP.h - size.h) / 2)
+      .w(size.w).h(size.h)
+      .transition("width", DEPART_SHRINK)
+      .transition("height", DEPART_SHRINK)
+      .transition("left", DEPART_SHRINK)
+      .transition("top", DEPART_SHRINK));
+}
+
+// Helpers fly as escort probes around their parent ship, each on its own
+// pattern (see escortPath) so no two swarms move in step. Their lights show the helper's
+// status; plain programs like a dev server count as idle.
+const ESCORT = { w: 20, h: 12 };
+const ESCORT_POSE = { working: "working", blocked: "blocked", done: "done" };
+const MAX_ESCORTS = 4;
+
+function escortSprite(h) {
+  return `mods/flotilla-map/escort-${ESCORT_POSE[h.status] ?? "idle"}.svg`;
+}
+
+function escorts(helpers) {
+  return helpers.slice(0, MAX_ESCORTS).map((h, i) => {
+    // Held still, escorts line up above the ship.
+    const escort = div()
+      .id(`escort-${h.address}`)
+      .absolute()
+      .left(-ESCORT.w / 2 + i * (ESCORT.w + 2))
+      .top(-ESCORT.h - 4)
+      .tooltip(`Helper: ${h.name || h.address}`)
+      .child(image(escortSprite(h)).w(ESCORT.w).h(ESCORT.h));
+    const path = escortPath(h.address, i);
+    return loop(loop(escort, "left", path.across), "top", path.updown);
+  });
+}
+
+// A number from 0 to 1 that stays the same for a given address and salt, so
+// an escort keeps its pattern from one frame to the next.
+function seeded(address, salt) {
+  let n = 2166136261 ^ salt;
+  for (const ch of address) n = Math.imul(n ^ ch.charCodeAt(0), 16777619);
+  // Mixing the bits once more means addresses one character apart still get
+  // unrelated values.
+  n = Math.imul(n ^ (n >>> 16), 0x85ebca6b);
+  n = Math.imul(n ^ (n >>> 13), 0xc2b2ae35);
+  n ^= n >>> 16;
+  return ((n >>> 0) % 1000) / 1000;
+}
+
+// Each escort flies its own pattern around its ship: which way it starts,
+// how fast it crosses and climbs (their ratio sets the shape of the path),
+// how far it ranges and whether it glides or sweeps evenly.
+function escortPath(address, i) {
+  const r = (salt) => seeded(address, salt);
+  const left = -ESCORT.w - 2 - r(1) * 10 + i * 4;
+  const right = SHIP.w + 4 + r(2) * 10 - i * 4;
+  const high = -ESCORT.h - 4 - r(3) * 6;
+  const low = SHIP.h + 6 + r(4) * 6;
+  const easing = r(5) < 0.3 ? "linear" : "ease-in-out";
+  return {
+    across: r(6) < 0.5
+      ? { from: left, to: right, period: MOTION.ambient * (1.6 + r(7) * 1.4), easing }
+      : { from: right, to: left, period: MOTION.ambient * (1.6 + r(7) * 1.4), easing },
+    updown: r(8) < 0.5
+      ? { from: high, to: low, period: MOTION.ambient * (0.9 + r(9) * 1.1) }
+      : { from: low, to: high, period: MOTION.ambient * (0.9 + r(9) * 1.1) },
+  };
+}
+
+// A helper that just finished peels off its ship and flies home to its
+// sector's station: one frame where the ship is, then the glide.
+function returningEscort(address, ghost) {
+  const spot = ghost.flying ? ghost.to : ghost.from;
+  return div()
+    .id(`returning-${address}`)
+    .absolute()
+    .left(spot.x)
+    .top(spot.y)
+    .transition("left", FLY)
+    .transition("top", FLY)
+    .opacity(ghost.flying ? 0.4 : 1)
+    .transition("opacity", FLY)
+    .child(image(ghost.sprite).w(ESCORT.w).h(ESCORT.h));
+}
+
+// `turning` is the heading sprite while the ship flies between spots; it
+// levels out to its status pose on arrival.
+function ship(a, spot, t, { selected = false, motion = FLY, turning = null, helpers = [] } = {}) {
+  const name = label(a);
+  const c = colors(t);
+  const hull = h_flex().items_center()
+    .when(a.status === "working" && !turning, (el) =>
+      el.child(frames(div().text_color(c.status.working), ["  ∙░", " ∙░▒", "∙░▒▓", " ░▒▓", "  ▒▓"], 110)))
+    .child(hullSlot(a.address, turning ?? shipSprite(a.status, shipClass(a)), HULL_BOX));
+
+  if (a.status === "working") loop(hull, "top", { from: 0, to: 6, period: MOTION.ambient });
+  if (a.status === "blocked") loop(hull, "left", { from: 0, to: 2, period: MOTION.shake, easing: "linear" });
+  if (a.status === "idle") loop(hull, "top", { from: 0, to: 2, period: MOTION.ambient * 2 });
+
+  return v_flex()
+    .id(`ship-${a.address}`)
+    .absolute()
+    .left(spot.x)
+    .top(spot.y)
+    .transition("left", motion)
+    .transition("top", motion)
+    .opacity(1)
+    .transition("opacity", DEPART_SHRINK)
+    .items_start()
+    .tooltip(`${callsign(a)} · ${a.space_name} · ${name} · double-click to go there, right-click for more`)
+    .on_mouse_down("right", () => {
+      openOverlay({ mod: "flotilla-map", props: { role: "ship-menu", address: a.address }, kind: "popup", at: "pointer", width: 240, height: 232 });
+    })
+    // One click selects the ship and asks TAD-OHW for a report; the second
+    // click of a double-click goes to its tab.
+    .on_click((event) => {
+      if (event.click_count >= 2) {
+        command("agent.focus", { terminal: a.address });
+        return;
+      }
+      setShared(SELECTED, a.address);
+      setShared(REPORT, { address: a.address, at: Date.now() });
+    })
+    .child(
+      div().relative().p(2).border(1).border_color(selected ? c.interactive : "#00000000")
+        .child(hull)
+        .children(escorts(helpers))
+        .when(a.status === "blocked", (el) => el.child(bubble(t, "HELP!", c.status.blocked, "urgent")))
+        .when(a.status === "done", (el) => el.child(bubble(t, "DELIVERED!", c.status.done, "ambient")))
+    )
+    .child(nameplate(t, name, selected ? c.interactive : c.text, LABEL_W - 10));
+}
+
+// A pull request beacon above a station: the PR's state, and a click opens
+// it. A failing build pulses, since it needs you; the rest hold steady.
+function beaconTag(t, beacon) {
+  const c = colors(t);
+  const color = { review: c.quiet, running: c.status.working, failed: c.status.blocked, ready: c.status.done }[beacon.kind];
+  const tag = h_flex()
+    .id(`beacon-${beacon.number}`)
+    .absolute()
+    .top(-BEACON_H)
+    .left(0)
+    .gap(SPACE.half)
+    .items_center()
+    .px(SPACE.half)
+    .bg(c.plate)
+    .border(1)
+    .border_color(color)
+    .text_color(color)
+    .whitespace_nowrap()
+    .hover((el) => el.border_color(c.interactive))
+    .tooltip(beacon.kind === "failed" ? `Pull request #${beacon.number} · click for the failed checks` : `Pull request #${beacon.number} · click to open it`)
+    // The station underneath selects its sector on click; this click is the PR's.
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+    .on_click((_e, cx) => {
+      cx.stop_propagation();
+      // A failed build opens TAD-OHW's CI report; any other state, the PR.
+      if (beacon.kind === "failed") setShared(REPORT, { sector: beacon.sectorId, at: Date.now() });
+      else openUrl(beacon.url);
+    })
+    .child(div().size(SPACE.one).flex_none().bg(color))
+    .child(`#${beacon.number} ${BEACON_WORDS[beacon.kind]}`);
+  return beacon.kind === "failed" ? pulse(tag, "ambient") : tag;
+}
+
+// Crates stacked beside a station for its uncommitted changes.
+function cargoStack(load) {
+  const count = crates(load.files);
+  return v_flex()
+    .id(`cargo-${load.sector}`)
+    .absolute()
+    .right(0)
+    .bottom(NAMEPLATE_H)
+    .gap(1)
+    .tooltip(`${load.files} uncommitted ${load.files === 1 ? "file" : "files"}`)
+    .children(Array.from({ length: count }, () => image("mods/flotilla-map/crate.svg").w(CRATE.w).h(CRATE.h)));
+}
+
+function station(s, spot, t, beacon, load) {
+  const c = colors(t);
+  return v_flex()
+    .id(`station-${s.id}`)
+    .absolute()
+    .left(spot.x - 20)
+    .top(spot.y)
+    .w(STATION.w + 40)
+    .items_center()
+    .tooltip(`Go to ${s.name}`)
+    .on_click(() => command("space.select", { id: s.id }))
+    .when(Boolean(beacon), (el) => el.child(beaconTag(t, beacon)))
+    .when(Boolean(load?.files), (el) => el.child(cargoStack(load)))
+    .child(image("mods/flotilla-map/station.svg").w(STATION.w).h(STATION.h))
+    .child(nameplate(t, s.active ? `▸${s.name}` : s.name, s.active ? c.interactive : c.quiet, STATION.w + 40));
+}
+
+// Scenery behind everything: [art, left, top, width, height]. It all draws
+// at the scenery strength so the ships and stations stand in front of it.
+function backdrop(width, height) {
+  return [
+    ["nebula", -60, -30, 800, 400],
+    ["planet-big", width - 150, height * 0.42, 208, 208],
+    ["planet-gold", -30, height - 94, 164, 114],
+    ["planet-teal", width * 0.4, height - 74, 96, 66],
+    ["planet-violet", width - 96, 8, 72, 50],
+    ["planet-ice", width * 0.27, height * 0.3, 54, 38],
+    ["planet-red", width * 0.55, height * 0.07, 24, 24],
+    ["planet-moon", width * 0.6, height * 0.44, 36, 36],
+  ];
+}
+
+// Puffs: short-lived effects drawn once, then faded by a native transition
+// (one frame at full strength, then the fade). A puff with `grow` also
+// swells to that size as it fades, staying centered. A ship jumping away
+// gets a warp streak as it breaks off, a longer one just before it vanishes,
+// then a flash and a shockwave ring; a launch gets a flare on its pad.
+const WARP_LEAD_MS = 800;
+
+function puff(id, p) {
+  const size = p.fading ? p.grow ?? p.size : p.size;
+  const motion = { duration: p.fade, delay: p.delay, easing: "ease-out" };
+  return image(`mods/flotilla-map/${p.sprite}.svg`)
+    .id(`puff-${id}`)
+    .absolute()
+    .left(p.x - size / 2)
+    .top(p.y - size / 2)
+    .w(size)
+    .h(size)
+    .opacity(p.fading ? 0 : 1)
+    .transition("opacity", motion)
+    .transition("width", motion)
+    .transition("height", motion)
+    .transition("left", motion)
+    .transition("top", motion);
+}
+
+// Where a ship's hull is centered, for a ship drawn at `spot`.
+function hullCenter(spot) {
+  return { x: spot.x + 2 + SHIP.w / 2, y: spot.y + 2 + SHIP.h / 2 };
+}
+
+// A move longer than this turns the ship to face where it's going.
+const TURN_MIN = 40;
+
+// How long a new ship sits on its station's pad before it flies to its berth.
+const LAUNCH_PAD_MS = 300;
+
+// The middle of a ship's home station, where new ships launch from.
+function pad(map, a, height) {
+  const home = map.stations.get(a.space) ?? { x: 20, y: height / 2 };
+  return { x: home.x + (STATION.w - SHIP.w) / 2, y: home.y + (STATION.h - SHIP.h) / 2 };
+}
+
+// A new mission: a random point on the map, well away from the ship's spot,
+// then turned onto the nearest of the 30-degree headings art.py draws, so the
+// ship's sprite and streaks point exactly where it flies.
+function missionTarget(from, width, height) {
+  const reach = Math.min(width, height) * 0.45;
+  let to;
+  for (let tries = 0; tries < 9; tries++) {
+    to = { x: width * (0.06 + 0.86 * Math.random()), y: height * (0.08 + 0.78 * Math.random()) };
+    if (Math.hypot(to.x - from.x, to.y - from.y) > reach) break;
+  }
+  const angle = (Math.round(Math.atan2(to.y - from.y, to.x - from.x) / (Math.PI / 6)) * Math.PI) / 6;
+  // Shorten the trip along that heading until it ends on the map; clamping
+  // instead would bend the angle.
+  const inside = (p) => p.x >= 4 && p.x <= width - SHIP.w - 4 && p.y >= 4 && p.y <= height - SHIP.h - 4;
+  let distance = Math.hypot(to.x - from.x, to.y - from.y);
+  let point = { x: from.x + Math.cos(angle) * distance, y: from.y + Math.sin(angle) * distance };
+  while (!inside(point) && distance > 40) {
+    distance *= 0.85;
+    point = { x: from.x + Math.cos(angle) * distance, y: from.y + Math.sin(angle) * distance };
+  }
+  return point;
+}
+
+// The heading nearest the direction of travel, in degrees clockwise on
+// screen, as art.py names its files: it draws turned ships and warp streaks
+// every 30 degrees.
+function headingOf(from, to) {
+  const degrees = (Math.atan2(to.y - from.y, to.x - from.x) * 180) / Math.PI;
+  return String((((Math.round(degrees / 30) * 30) % 360) + 360) % 360).padStart(3, "0");
+}
+
+
+// Same element ids as the live ship, so GPUI animates from where it was:
+// the hull swaps to the turned sprite and shrinks while the ship arcs to its
+// mission point, fading as it goes.
+function departingShip(address, { to, sprite }) {
+  return v_flex()
+    .id(`ship-${address}`)
+    .absolute()
+    .left(to.x)
+    .top(to.y)
+    .transition("left", DEPART_ALONG)
+    .transition("top", DEPART_ALONG)
+    .opacity(0.3)
+    .transition("opacity", DEPART_SHRINK)
+    .child(
+      div().relative().p(2)
+        .child(h_flex().items_center()
+          .child(hullSlot(address, sprite, { w: 10, h: 7 }))));
+}
+
+function lattice(map) {
+  return div()
+    .id("lattice")
+    .absolute()
+    .left(map.lattice.x)
+    .top(map.lattice.y)
+    .opacity(scenery())
+    .tooltip("The Lattice: a ring of mirror panels half built around a red dwarf. It has been under construction longer than anyone remembers.")
+    .child(image("mods/flotilla-map/lattice.svg").w(LATTICE).h(LATTICE));
+}
+
+// Space traffic. Asteroids and a patrol drone drift on native loops; now and
+// then a comet crosses the map, started by the timer: one frame at its start
+// point, then it glides across.
+const COMET_MS = 9000;
+const COMET = { duration: COMET_MS, easing: "linear" };
+const COMET_GAP_MS = { min: 18000, spread: 27000 };
+
+function newComet(id, { width, height }) {
+  const rightward = Math.random() < 0.5;
+  const y = height * (0.05 + 0.45 * Math.random());
+  return {
+    id,
+    sprite: rightward ? "comet-right" : "comet-left",
+    from: { x: rightward ? -70 : width + 10, y },
+    to: { x: rightward ? width + 10 : -70, y: y + height * (0.08 + 0.2 * Math.random()) },
+    flying: false,
+    at: Date.now(),
+  };
+}
+
+function comet(c) {
+  const spot = c.flying ? c.to : c.from;
+  return div()
+    .id(`comet-${c.id}`)
+    .absolute()
+    .left(spot.x)
+    .top(spot.y)
+    .transition("left", COMET)
+    .transition("top", COMET)
+    .opacity(scenery())
+    .child(image(`mods/flotilla-map/${c.sprite}.svg`).w(60).h(18));
+}
+
+// Each drifter: [art, size, left from/to, top from/to, periods]. Held still,
+// a drifter waits at its starting point.
+function drifters(width, height) {
+  return [
+    ["asteroid-a", 27, 27, [0.17, 0.23], [0.15, 0.2], [46000, 31000]],
+    ["asteroid-b", 20, 20, [0.52, 0.57], [0.74, 0.79], [38000, 27000]],
+    ["drone", 33, 18, [0.2, 0.33], [0.84, 0.84], [18000, 0]],
+  ].map(([art, w, h, [x1, x2], [y1, y2], [px, py]]) => {
+    const drifter = image(`mods/flotilla-map/${art}.svg`).absolute().left(width * x1).top(height * y1).w(w).h(h).opacity(scenery());
+    const across = loop(drifter, "left", { from: width * x1, to: width * x2, period: px });
+    return py ? loop(across, "top", { from: height * y1, to: height * y2, period: py }) : across;
+  });
+}
+
+// Red alert: the map's edge pulses slowly for a few seconds when an agent
+// first gets blocked, then settles to a faint red frame until it's cleared.
+const ALERT_PULSE_MS = 6000;
+
+function alertFrame(t, settled) {
+  const frame = div().absolute().left(0).top(0).size_full().border(2).border_color(colors(t).status.blocked);
+  return settled || stillness() ? frame.opacity(0.25) : frame.loop("opacity", { from: 0.15, to: 0.7, period: MOTION.ambient / 2 });
+}
+
+export class Scene {
+  constructor(cx) {
+    this.size = { width: 900, height: 400 };
+    // Where each ship's berth was last frame (null until the first render, so
+    // ships already flying at startup don't all launch), ships waiting on
+    // their station's pad, and ships whose agent is gone that are flying off.
+    this.lastSpots = null;
+    this.classes = new Map();
+    this.launching = new Map();
+    this.departing = new Map();
+    this.comet = null;
+    this.comets = 0;
+    this.nextCometAt = Date.now() + 8000;
+    this.alertSince = null;
+    this.alertSettled = false;
+    // Where each ship was drawn last frame, and ships mid-flight showing their
+    // heading sprite. Helpers seen last frame, and ones flying home.
+    this.drawn = new Map();
+    this.turning = new Map();
+    this.lastHelpers = new Map();
+    this.returning = new Map();
+    this.demoPhase = null;
+    this.puffs = new Map();
+    this.puffCount = 0;
+    // Pull request beacons: ask GitHub now and every POLL_MS, while the window
+    // is on screen and the real fleet shows.
+    this.polling = false;
+    this.pollBeacons(cx);
+    cx.timer.every(POLL_MS, (cx) => this.pollBeacons(cx));
+    this.pollCargo(cx);
+    cx.timer.every(CARGO_POLL_MS, (cx) => this.pollCargo(cx));
+    // Ships always move on through launches, turns and departures, so none
+    // waits on a pad while the window is hidden. Only the decoration (demo
+    // phases, comets, the alert pulse) waits for the window to be on screen.
+    cx.timer.every(400, (cx) => {
+      const now = Date.now();
+      const onScreen = visible();
+      let changed = false;
+      // The demo fleet changes with its phase; sharing the phase redraws
+      // every role at once.
+      if (onScreen && demoOn() && phase(now) !== this.demoPhase) {
+        this.demoPhase = phase(now);
+        setShared(PHASE_KEY, this.demoPhase);
+      }
+      for (const [address, turn] of this.turning) {
+        if (now - turn.at > FLY.duration) {
+          this.turning.delete(address);
+          changed = true;
+        }
+      }
+      for (const [address, ghost] of this.returning) {
+        if (!ghost.flying) {
+          this.returning.set(address, { ...ghost, flying: true, at: now });
+          changed = true;
+        } else if (now - ghost.at > FLY.duration + 300) {
+          this.returning.delete(address);
+          changed = true;
+        }
+      }
+      for (const [address, at] of this.launching) {
+        if (now - at > LAUNCH_PAD_MS) {
+          const pad = this.drawn.get(address);
+          if (pad) this.addPuff("flare", hullCenter(pad), 26, { fade: 700 });
+          this.launching.delete(address);
+          changed = true;
+        }
+      }
+      for (const [address, ghost] of this.departing) {
+        const age = now - ghost.at;
+        if (!ghost.streaked && age > DEPART_MS - WARP_LEAD_MS) {
+          // The jump: a long streak behind the ship along its heading.
+          this.addPuff(`warp-${ghost.heading}`, hullCenter(ghost.to), 190, { fade: 800 });
+          this.departing.set(address, { ...ghost, streaked: true });
+          changed = true;
+        } else if (!ghost.flashed && age > DEPART_MS - 350) {
+          const gone = hullCenter(ghost.to);
+          this.addPuff("flash", gone, 48, { fade: 600 });
+          this.addPuff("ring", gone, 16, { fade: 800, grow: 140 });
+          this.departing.set(address, { ...ghost, flashed: true });
+          changed = true;
+        } else if (age > DEPART_MS + 300) {
+          this.departing.delete(address);
+          changed = true;
+        }
+      }
+      for (const [id, p] of this.puffs) {
+        // A puff made during this tick is drawn once at full strength before
+        // its fade starts on the next.
+        if (!p.fading && p.at >= now) continue;
+        if (!p.fading) {
+          this.puffs.set(id, { ...p, fading: true });
+          changed = true;
+        } else if (now - p.at > p.delay + p.fade + 400) {
+          this.puffs.delete(id);
+          changed = true;
+        }
+      }
+      if (!onScreen) {
+        if (changed) cx.notify();
+        return;
+      }
+      if (this.comet && !this.comet.flying) {
+        this.comet = { ...this.comet, flying: true, at: now };
+        changed = true;
+      } else if (this.comet && now - this.comet.at > COMET_MS + 600) {
+        this.comet = null;
+        this.nextCometAt = now + COMET_GAP_MS.min + Math.random() * COMET_GAP_MS.spread;
+        changed = true;
+      } else if (!this.comet && now >= this.nextCometAt) {
+        this.comets += 1;
+        this.comet = newComet(this.comets, this.size);
+        changed = true;
+      }
+      if (this.alertSince && !this.alertSettled && now - this.alertSince > ALERT_PULSE_MS) {
+        this.alertSettled = true;
+        changed = true;
+      }
+      if (changed) cx.notify();
+    });
+  }
+
+  // A new ship waits on its station's pad for a moment, so its first frame
+  // has a position to fly from. A ship whose agent just went away gets a
+  // mission point and heading once, when it leaves, and is drawn by
+  // departingShip until it has flown off.
+  trackArrivalsAndDepartures(spots, width, height) {
+    const now = Date.now();
+    if (this.lastSpots) {
+      for (const address of spots.keys()) {
+        if (!this.lastSpots.has(address)) this.launching.set(address, now);
+      }
+      for (const [address, from] of this.lastSpots) {
+        if (spots.has(address) || this.departing.has(address)) continue;
+        const to = missionTarget(from, width, height);
+        const heading = headingOf(from, to);
+        this.departing.set(address, { at: now, to, heading, sprite: departSprite(this.classes.get(address) ?? "dart", heading) });
+        // Breaking away: a short streak flares out behind it.
+        this.addPuff(`warp-${heading}`, hullCenter(from), 90, { fade: 650 });
+      }
+    }
+    for (const address of spots.keys()) this.departing.delete(address);
+    this.lastSpots = spots;
+  }
+
+  // Two quick `git` calls per local sector. Shared only when it changes.
+  pollCargo(cx) {
+    if (checking() || this.loadingCargo || !visible() || demoOn()) return;
+    this.loadingCargo = true;
+    cx.spawn(async () => {
+      const cargo = {};
+      for (const s of sectorsNow()) {
+        if (s.machine || !s.folder) continue;
+        const load = await fetchCargo(s);
+        if (load) cargo[s.id] = { ...load, sector: s.name };
+      }
+      if (JSON.stringify(cargo) !== JSON.stringify(shared(CARGO_KEY) ?? {})) setShared(CARGO_KEY, cargo);
+      this.loadingCargo = false;
+    });
+  }
+
+  // One `gh` call per local sector on a branch. Beacons are only shared when
+  // they change, since sharing redraws every role.
+  pollBeacons(cx) {
+    if (checking() || this.polling || !visible() || demoOn()) return;
+    this.polling = true;
+    cx.spawn(async () => {
+      const beacons = {};
+      for (const s of sectorsNow()) {
+        if (s.machine || !s.branch) continue;
+        const beacon = await fetchBeacon(s);
+        if (beacon) beacons[s.id] = { ...beacon, sector: s.name, sectorId: s.id };
+      }
+      if (JSON.stringify(beacons) !== JSON.stringify(shared(BEACONS_KEY) ?? {})) setShared(BEACONS_KEY, beacons);
+      this.polling = false;
+    });
+  }
+
+  addPuff(sprite, at, size, { fade, delay = 0, grow = null }) {
+    if (stillness() || !visible()) return;
+    this.puffCount += 1;
+    this.puffs.set(this.puffCount, { sprite, x: at.x, y: at.y, size, grow, fade, delay, at: Date.now(), fading: false });
+  }
+
+  // A ship that moves more than a short hop flies nose-first: it shows the
+  // heading sprite for its direction until the glide ends.
+  trackTurns(drawn) {
+    const now = Date.now();
+    for (const [address, to] of drawn) {
+      const from = this.drawn.get(address);
+      if (from && Math.hypot(to.x - from.x, to.y - from.y) > TURN_MIN) {
+        this.turning.set(address, { sprite: departSprite(this.classes.get(address) ?? "dart", headingOf(from, to)), at: now });
+      }
+    }
+    this.drawn = drawn;
+  }
+
+  // A helper that finished flies home from its ship to its sector's station.
+  trackHelpers(helpers, fleet, map, height) {
+    const now = Date.now();
+    const live = new Set(helpers.map((h) => h.address));
+    for (const [address, h] of this.lastHelpers) {
+      const from = this.drawn.get(h.parent);
+      const parent = fleet.find((a) => a.address === h.parent);
+      // A helper whose ship left too goes with it.
+      if (live.has(address) || this.returning.has(address) || !from || !parent) continue;
+      this.returning.set(address, { from, to: pad(map, parent, height), sprite: escortSprite(h), at: now, flying: false });
+    }
+    this.lastHelpers = new Map(helpers.map((h) => [h.address, h]));
+  }
+
+  render() {
+    const t = theme();
+    const c = colors(t);
+    const fleet = fleetNow();
+    const sectors = sectorsNow();
+    const helpers = helpersNow(fleet);
+    const beacons = beaconsNow();
+    const cargo = cargoNow();
+    const { width, height } = this.size;
+    const map = chart(width, height, sectors);
+    const spots = berths(fleet, map, width, height);
+    this.trackArrivalsAndDepartures(spots, width, height);
+    // Kept after the agent is gone, so a departing ship keeps its hull.
+    for (const a of fleet) this.classes.set(a.address, shipClass(a));
+    for (const address of this.classes.keys()) {
+      if (!spots.has(address) && !this.departing.has(address)) this.classes.delete(address);
+    }
+    const drawn = new Map(fleet.map((a) => [a.address, this.launching.has(a.address) ? pad(map, a, height) : spots.get(a.address)]));
+    this.trackTurns(drawn);
+    this.trackHelpers(helpers, fleet, map, height);
+    const selected = shared(SELECTED);
+    const alert = fleet.some((a) => a.status === "blocked");
+    if (alert && !this.alertSince) {
+      this.alertSince = Date.now();
+      this.alertSettled = false;
+    }
+    if (!alert) this.alertSince = null;
+
+    const deliveries = fleet.filter((a) => a.status === "done").length;
+    const hall = v_flex()
+      .absolute()
+      .left(map.hall.x)
+      .top(map.hall.y)
+      .w(HALL.w)
+      .items_center()
+      .child(image("mods/flotilla-map/hall.svg").w(HALL.w).h(HALL.h).flex_none())
+      .child(div().px(SPACE.half).bg(c.plate).text_color(c.text).child("L1LY"))
+      .child(deliveries > 0
+        ? pulse(div().px(SPACE.half).bg(c.plate).text_color(c.status.done).child(`${deliveries} AWAITING REVIEW`), "ambient")
+        : div().px(SPACE.half).bg(c.plate).text_color(c.faint).child("ALL CLEAR"));
+
+    return div()
+      .id("flotilla-scene")
+      .relative()
+      .size_full()
+      .overflow_hidden()
+      .font_family(PIXEL)
+      .text_size(16)
+      .bg(c.space)
+      .on_size_change((size, cx) => {
+        // Sizes arrive in window px; positions are written in zoom-1 px.
+        const zoom = settings().zoom ?? 1;
+        this.size = { width: size.width / zoom, height: size.height / zoom };
+        cx.notify();
+      })
+      .children(starfield(width, height, c.faint, 30))
+      .children(backdrop(width, height).map(([art, x, y, w, h]) =>
+        image(`mods/flotilla-map/${art}.svg`).absolute().left(x).top(y).w(w).h(h).opacity(scenery())))
+      .child(lattice(map))
+      .when(trafficOn(), (el) => el.children(drifters(width, height)))
+      .when(Boolean(this.comet) && trafficOn() && !stillness(), (el) => el.child(comet(this.comet)))
+      .when(alert, (el) => el.child(alertFrame(t, this.alertSettled)))
+      .child(hall)
+      .children(sectors.filter((s) => map.stations.has(s.id)).map((s) => station(s, map.stations.get(s.id), t, beacons[s.id], cargo[s.id])))
+      .children(fleet.map((a) => ship(a, drawn.get(a.address), t, {
+        selected: a.address === selected,
+        turning: this.turning.get(a.address)?.sprite ?? null,
+        helpers: helpers.filter((h) => h.parent === a.address),
+      })))
+      .children([...this.departing].map(([address, ghost]) => departingShip(address, ghost)))
+      .children([...this.returning].map(([address, ghost]) => returningEscort(address, ghost)))
+      .children([...this.puffs].map(([id, p]) => puff(id, p)));
+  }
+}
