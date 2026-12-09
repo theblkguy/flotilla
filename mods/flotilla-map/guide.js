@@ -64,6 +64,7 @@ export class Guide {
       ["Right-click a sector or station", "start a mission there, or close the sector"],
       ["Right-click the map or list", "switch sectors, or start one in a folder you choose"],
       ["« and »", "fold or open the sector list and TAD-OHW"],
+      ["Drag a station or L1LY", "move it; right-click the map to reset the layout"],
       ["Hide map", "give the terminal the whole height"],
       ["Missions today", "open the day's mission debrief"],
     ];

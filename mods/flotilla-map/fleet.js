@@ -85,6 +85,12 @@ export function emptyDay(day) {
   return { day, deliveries: 0, alerts: 0, ciFailures: 0, commits: 0, launches: 0, flightMs: 0, longest: null, sectors: {} };
 }
 
+// Where you've dragged stations and L1LY on the map: { stations: { [space id]:
+// { fx, fy } }, hall: { fx, fy } }, as fractions of the map's size so they
+// keep their place when it's resized. Shared state, so it survives restarts
+// and the map's menu can reset it.
+export const PINS_KEY = "flotilla.map-pins";
+
 export const SELECTED = "flotilla.selected";
 // A request for TAD-OHW to report on a ship: { address, at }. Set by clicking
 // TAD-OHW or a ship on the map; TAD-OHW's panel answers it.

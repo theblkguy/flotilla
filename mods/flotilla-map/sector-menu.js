@@ -1,7 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, openOverlay, closeOverlay, pickFolder } from "herdr";
-import { command, sectorsNow, roman } from "./fleet.js";
+import { theme, openOverlay, closeOverlay, pickFolder, shared, setShared } from "herdr";
+import { PINS_KEY, command, sectorsNow, roman } from "./fleet.js";
 import { PIXEL, SPACE, colors, statusColor } from "./tokens.js";
 
 // One menu row is 16px text plus its padding. The sector list shows up to
@@ -21,7 +21,7 @@ export function openSectorMenu(cx, sector = null) {
     kind: "popup",
     at: "pointer",
     width: 240,
-    height: sector ? 144 : 76 + ROW_H * Math.min(Math.max(sectorsNow().length, 1), LIST_ROWS),
+    height: sector ? 144 : 76 + ROW_H * (Math.min(Math.max(sectorsNow().length, 1), LIST_ROWS) + (shared(PINS_KEY) ? 1 : 0)),
   });
 }
 
@@ -91,6 +91,12 @@ export class SectorMenu {
           if (folder) command("space.new", { folder });
         });
       }))
+      // Only once something has been dragged: puts every station and L1LY
+      // back on the automatic layout.
+      .when(!this.space && Boolean(shared(PINS_KEY)), (el) => el.child(this.item(t, "menu-reset-map", "Reset map layout", () => {
+        closeOverlay(this.overlay);
+        setShared(PINS_KEY, null);
+      })))
       .when(this.space, (el) => el.child(this.item(t, "menu-close-sector", "Close sector", () => {
         closeOverlay(this.overlay);
         command("space.close", { id: this.space });

@@ -1,7 +1,7 @@
 import { div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, settings, shared, setShared, openOverlay, checking } from "herdr";
-import { SELECTED, REPORT, label, shipSprite, shipClass, departSprite, callsign, starfield, fleetNow, sectorsNow, helpersNow, beaconsNow, cargoNow, command, openUrl, visible, demoOn } from "./fleet.js";
+import { PINS_KEY, SELECTED, REPORT, label, shipSprite, shipClass, departSprite, callsign, starfield, fleetNow, sectorsNow, helpersNow, beaconsNow, cargoNow, command, openUrl, visible, demoOn } from "./fleet.js";
 import { BEACONS_KEY, BEACON_WORDS, POLL_MS, fetchBeacon } from "./beacons.js";
 import { CARGO_KEY, CARGO_POLL_MS, crates, fetchCargo } from "./cargo.js";
 import { phase, PHASE_KEY } from "./demo.js";
@@ -13,6 +13,8 @@ import { PIXEL, MOTION, SPACE, colors, pulse, scenery, trafficOn, stillness, loo
 const STATION = { w: 57, h: 45 };
 // Crates stand beside a station, above its nameplate.
 const CRATE = { w: 18, h: 14 };
+// A press has to move this far before it's a drag rather than a click.
+const DRAG_START_PX = 4;
 const NAMEPLATE_H = 20;
 // L1LY shows at 2x: it's the map's centerpiece.
 const HALL = { w: 196, h: 84 };
@@ -57,8 +59,18 @@ function zones(width, height) {
 
 // Stations fill their region as a grid with as many columns as its shape
 // suits, every other row and column nudged so it reads as space, not a table.
-function chart(width, height, sectors) {
+// A pinned spot as map coordinates, kept on the map with room for a
+// station's beacon above and its name below.
+function pinned(pin, width, height, size) {
+  return {
+    x: clamp(pin.fx * width, 4, width - size.w - 4),
+    y: clamp(pin.fy * height, BEACON_H + 4, height - size.h - 24),
+  };
+}
+
+function chart(width, height, sectors, pins = {}) {
   const zone = zones(width, height);
+  if (pins.hall) zone.hall = pinned(pins.hall, width, height, { w: HALL.w, h: HALL_BLOCK });
   const region = zone.stations;
   const n = Math.max(1, sectors.length);
   const cols = Math.min(n, Math.max(1, Math.ceil(Math.sqrt((n * region.w) / region.h / 1.6))));
@@ -69,7 +81,8 @@ function chart(width, height, sectors) {
     const row = Math.floor(i / cols);
     const x = region.x + cell.w * (col + 0.5) - STATION.w / 2 + (row % 2 ? cell.w * 0.15 : 0);
     const y = region.y + cell.h * (row + 0.5) - STATION.h / 2 + (col % 2 ? cell.h * 0.12 : -cell.h * 0.12);
-    return [s.id, { x, y: clamp(y, 40, height - STATION.h - 40) }];
+    const pin = pins.stations?.[s.id];
+    return [s.id, pin ? pinned(pin, width, height, STATION) : { x, y: clamp(y, 40, height - STATION.h - 40) }];
   }));
   return { ...zone, stations };
 }
@@ -401,7 +414,9 @@ function cargoStack(load) {
     .children(Array.from({ length: count }, () => image("mods/flotilla-map/crate.svg").w(CRATE.w).h(CRATE.h)));
 }
 
-function station(s, spot, t, beacon, load) {
+// `drag` is the scene's dragging: pressing a station starts it, and a press
+// that turned into a drag isn't also a click.
+function station(s, spot, t, beacon, load, drag) {
   const c = colors(t);
   return v_flex()
     .id(`station-${s.id}`)
@@ -410,8 +425,12 @@ function station(s, spot, t, beacon, load) {
     .top(spot.y)
     .w(STATION.w + 40)
     .items_center()
-    .tooltip(`Go to ${s.name} · right-click for more`)
-    .on_click(() => command("space.select", { id: s.id }))
+    .tooltip(`Go to ${s.name} · drag to move · right-click for more`)
+    .cursor_grab()
+    .on_mouse_down("left", (e) => drag.start("station", s.id, e, spot))
+    .on_click(() => {
+      if (!drag.wasDrag()) command("space.select", { id: s.id });
+    })
     .on_mouse_down("right", (_e, cx) => openSectorMenu(cx, s))
     .when(Boolean(beacon), (el) => el.child(beaconTag(t, beacon)))
     .when(Boolean(load?.files), (el) => el.child(cargoStack(load)))
@@ -602,6 +621,16 @@ export class Scene {
     // their station's pad, and ships whose agent is gone that are flying off.
     this.lastSpots = null;
     this.classes = new Map();
+    // Dragging a station or L1LY: { kind, id, from, start, at, moved }.
+    this.drag = null;
+    this.dragEndedAt = 0;
+    this.dragApi = {
+      start: (kind, id, event, spot) => {
+        this.drag = { kind, id, from: event.position, start: spot, at: spot, moved: false };
+      },
+      // A click right after a drag ended (or during one) belongs to the drag.
+      wasDrag: () => Boolean(this.drag?.moved) || Date.now() - this.dragEndedAt < 300,
+    };
     this.launching = new Map();
     this.departing = new Map();
     this.comet = null;
@@ -771,6 +800,40 @@ export class Scene {
     });
   }
 
+  // Moves what's being dragged with the pointer. Event positions are in
+  // window px, map positions in zoom-1 px. A move with the button already up
+  // (released outside the map) ends the drag.
+  moveDrag(event, cx) {
+    if (!this.drag) return;
+    if (event.pressed_button !== "left") {
+      this.endDrag(cx);
+      return;
+    }
+    const zoom = settings().zoom ?? 1;
+    const dx = (event.position.x - this.drag.from.x) / zoom;
+    const dy = (event.position.y - this.drag.from.y) / zoom;
+    if (!this.drag.moved && Math.hypot(dx, dy) < DRAG_START_PX) return;
+    this.drag.moved = true;
+    this.drag.at = { x: this.drag.start.x + dx, y: this.drag.start.y + dy };
+    cx.notify();
+  }
+
+  // Drops it: saves where it went as a fraction of the map, so it keeps its
+  // place when the map is resized.
+  endDrag(cx) {
+    const drag = this.drag;
+    this.drag = null;
+    if (!drag?.moved) return;
+    this.dragEndedAt = Date.now();
+    const { width, height } = this.size;
+    const pins = shared(PINS_KEY) ?? {};
+    const pin = { fx: drag.at.x / width, fy: drag.at.y / height };
+    setShared(PINS_KEY, drag.kind === "hall"
+      ? { ...pins, hall: pin }
+      : { ...pins, stations: { ...pins.stations, [drag.id]: pin } });
+    cx.notify();
+  }
+
   addPuff(sprite, at, size, { fade, delay = 0, grow = null }) {
     if (stillness() || !visible()) return;
     this.puffCount += 1;
@@ -813,7 +876,11 @@ export class Scene {
     const beacons = beaconsNow();
     const cargo = cargoNow();
     const { width, height } = this.size;
-    const map = chart(width, height, sectors);
+    const map = chart(width, height, sectors, shared(PINS_KEY) ?? {});
+    // While dragging, only the thing under the pointer moves; ships and
+    // everything else find their places again on drop.
+    const dragged = this.drag?.moved ? this.drag : null;
+    const drawnAt = (kind, id, spot) => (dragged && dragged.kind === kind && dragged.id === id ? dragged.at : spot);
     const { spots, plates } = berths(fleet, map, width, height, shared(SELECTED));
     this.trackArrivalsAndDepartures(spots, width, height);
     // Kept after the agent is gone, so a departing ship keeps its hull.
@@ -833,10 +900,15 @@ export class Scene {
     if (!alert) this.alertSince = null;
 
     const deliveries = fleet.filter((a) => a.status === "done").length;
+    const hallSpot = drawnAt("hall", "hall", map.hall);
     const hall = v_flex()
+      .id("flotilla-hall")
       .absolute()
-      .left(map.hall.x)
-      .top(map.hall.y)
+      .left(hallSpot.x)
+      .top(hallSpot.y)
+      .cursor_grab()
+      .tooltip("L1LY · drag to move")
+      .on_mouse_down("left", (e) => this.dragApi.start("hall", "hall", e, map.hall))
       .w(HALL.w)
       .items_center()
       .child(image("mods/flotilla-map/hall.svg").w(HALL.w).h(HALL.h).flex_none())
@@ -854,6 +926,8 @@ export class Scene {
       .text_size(16)
       .bg(c.space)
       .on_mouse_down("right", (_e, cx) => openSectorMenu(cx))
+      .on_mouse_move((e, cx) => this.moveDrag(e, cx))
+      .on_mouse_up("left", (_e, cx) => this.endDrag(cx))
       .on_size_change((size, cx) => {
         // Sizes arrive in window px; positions are written in zoom-1 px.
         const zoom = settings().zoom ?? 1;
@@ -868,7 +942,7 @@ export class Scene {
       .when(Boolean(this.comet) && trafficOn() && !stillness(), (el) => el.child(comet(this.comet)))
       .when(alert, (el) => el.child(alertFrame(t, this.alertSettled)))
       .child(hall)
-      .children(sectors.filter((s) => map.stations.has(s.id)).map((s) => station(s, map.stations.get(s.id), t, beacons[s.id], cargo[s.id])))
+      .children(sectors.filter((s) => map.stations.has(s.id)).map((s) => station(s, drawnAt("station", s.id, map.stations.get(s.id)), t, beacons[s.id], cargo[s.id], this.dragApi)))
       .children(fleet.map((a) => ship(a, drawn.get(a.address), t, {
         selected: a.address === selected,
         plate: plates.get(a.address) ?? "name",
