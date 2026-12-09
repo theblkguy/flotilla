@@ -49,3 +49,5 @@ The sprites are generated. Edit the grids and colors in `mods/flotilla-map/art.p
 ## Credits
 
 The art, names and characters are original to this layout. The pixel font is PxPlus IBM VGA 8x16 from VileR's Ultimate Oldschool PC Font Pack, under CC BY-SA 4.0 (see `mods/flotilla-map/fonts/LICENSE-PxPlus.txt`).
+
+Flotilla's code and art are under the MIT license (see `LICENSE`). The font keeps its own license.
