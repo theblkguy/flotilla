@@ -93,15 +93,21 @@ export class Guide {
           entry(t, sprite("escort-agent", 20, 12), "Sub-agent drones",
             "A helper an agent runs inside its own session, like Claude Code's background agents. Hover one to see what it's doing."),
           entry(t, h_flex().gap(SPACE.half).child(sprite("ship-lance-docked", 29, 11)).child(sprite("ship-skiff-docked", 29, 11)), "Ship classes",
-            "Claude Code flies a Dart, Codex a Lance and other agents a Skiff. Hover a ship for its callsign."),
+            "Claude Code flies a Dart, Codex a Lance and other agents a Skiff. Hover a ship for its callsign and a few words on what it's doing. On a crowded map, ships show their callsign, or only their hull, to make room."),
         ]))
         .child(section(t, "THE MAP", [
-          entry(t, sprite("station-working", 57, 45), "Stations are sectors", "Each Herdr space is a sector. Its tabs are missions. The antenna light shows its latest chat's status, in the same colors as TAD-OHW's mic."),
-          entry(t, sprite("hall", 98, 42), "L1LY", "Deliveries wait here until you review them."),
+          entry(t, sprite("station-working", 57, 45), "Stations are sectors", "Each Herdr space is a sector. Its tabs are missions. The antenna light shows its latest chat's status, in the same colors as TAD-OHW's mic, and pulses red when that chat needs you. Drag a station to move it."),
+          entry(t, sprite("hall", 98, 42), "L1LY", "Deliveries wait here until you review them. Click it to go to the one that has waited longest. Drag it to move it."),
           entry(t, v_flex().gap(SPACE.half).items_center().child(beaconSample(t, "failed")).child(beaconSample(t, "ready")),
             "Pull request beacons", "Above a station: in review, checks running, CI failed or ready. Click a failed one to see which checks failed, or any other to open the PR."),
           entry(t, v_flex().gap(1).child(sprite("crate", 18, 14)).child(sprite("crate", 18, 14)), "Cargo",
-            "Crates beside a station are its folder's uncommitted changes, one per five files. Commit and TAD-OHW logs the cargo as secured."),
+            "Crates beside a station are its folder's uncommitted changes, one per five files. Click them to see the diff. Commit and TAD-OHW logs the cargo as secured."),
+        ]))
+        .child(section(t, "THE TOP BAR", [
+          entry(t, div().text_color(c.status.working).child("▶ 3 in flight"), "Fleet counts",
+            "How many ships are in flight, on red alert, delivered and docked. The window title and Dock badge show the same."),
+          entry(t, div().text_color(c.quiet).child("★ 12 missions"), "Mission tally",
+            "Missions finished today and your streak of days with one. Click it for the mission debrief: deliveries, alerts, time in flight and the busiest sector."),
         ]))
         .child(section(t, "TAD-OHW", [
           entry(t, sprite("tad-calm", 51, 69), "Your ship's computer",
@@ -132,38 +138,38 @@ const STEPS = [
   },
   {
     title: "Sectors and missions",
-    art: [["station", 57, 45]],
-    text: "Each Herdr space is a sector with its own station, listed on the left. Its tabs are missions. Click « to fold the list when you need more space.",
+    art: [["station-working", 57, 45], ["station-blocked", 57, 45]],
+    text: "Each Herdr space is a sector with its own station, listed on the left. Its tabs are missions. A station's antenna light shows its latest chat: amber working, red needs you, green delivered. Drag a station anywhere on the map.",
   },
   {
     title: "Reading a ship",
     art: [["ship-flight", 58, 22], ["ship-alert", 58, 22], ["ship-delivered", 58, 22], ["ship-docked", 58, 22]],
-    text: "In flight means working. Red alert means it needs you. Delivered means it finished while you were away. Docked means idle. The top bar counts each.",
+    text: "In flight means working. Red alert means it needs you. Delivered means it finished while you were away. Docked means idle. Hover a ship for a few words on what it's doing.",
   },
   {
     title: "L1LY",
     art: [["hall", 147, 63]],
-    text: "Finished work parks here and the hall counts what's awaiting review. Look at a delivered agent and its ship flies home.",
+    text: "Finished work parks here. Click L1LY to go to the delivery that has waited longest; click again for the next. Drag it if you want it somewhere else.",
   },
   {
     title: "TAD-OHW",
-    art: [["tad-calm", 51, 69]],
-    text: "He sits beside your terminal, logs what changes, and can say alerts and deliveries out loud. Click his portrait for a report on the selected ship.",
+    art: [["tad-alert", 51, 69], ["tad-calm", 51, 69]],
+    text: "He sits beside your terminal and logs what changes. When a ship needs you he opens its question with answer buttons, so you can reply without leaving your tab. Click his portrait for a report on the selected ship.",
   },
   {
     title: "Getting around",
     art: [["ship-docked", 58, 22]],
-    text: "Click a ship to select it. Double-click to go to its tab. Right-click for more: rename, interrupt or close. Click a station to switch sectors, or right-click it to start a mission there. Right-click the map to switch sectors or start a new one.",
+    text: "Click a ship to select it. Double-click to go to its tab. Right-click a ship, a station or the map for more: rename, start a mission, or start a sector in a folder you choose.",
   },
   {
-    title: "Beacons and escorts",
-    art: [["escort-working", 20, 12], ["escort-idle", 20, 12], ["escort-done", 20, 12]],
-    text: "A beacon over a station shows its branch's pull request: in review, checks, CI failed or ready. Small escorts around a ship are its helpers.",
+    title: "Beacons, cargo and helpers",
+    art: [["crate", 18, 14], ["escort-working", 20, 12], ["escort-agent", 20, 12]],
+    text: "A beacon over a station shows its pull request. Crates are uncommitted changes; click them to see the diff. Escorts and violet drones around a ship are its helpers.",
   },
   {
     title: "Make it yours",
     art: [["tad-happy", 51, 69]],
-    text: "In Settings > Look: turn on Demo fleet to watch a fleet in action, give TAD-OHW a voice, or pick the terminal font. The ? in the top bar opens the field guide any time.",
+    text: "Click the mission tally in the top bar for today's debrief. In Settings > Look, turn on Demo fleet, give TAD-OHW a voice, or pick when he speaks. The ? opens the field guide any time.",
   },
 ];
 
