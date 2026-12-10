@@ -1,7 +1,7 @@
 import { div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, settings, shared, setShared, openOverlay, checking, hc, panes } from "herdr";
-import { PINS_KEY, SELECTED, REPORT, label, shipSprite, shipClass, departSprite, callsign, starfield, fleetNow, sectorsNow, helpersNow, beaconsNow, cargoNow, commsNow, collisionsNow, driftNow, reviewsNow, prsNow, mainCiNow, command, openUrl, visible, demoOn, screensNow } from "./fleet.js";
+import { PINS_KEY, SELECTED, REPORT, SHIP_POSE, label, shipSprite, shipClass, departSprite, callsign, starfield, fleetNow, sectorsNow, helpersNow, beaconsNow, cargoNow, commsNow, collisionsNow, driftNow, reviewsNow, prsNow, mainCiNow, command, openUrl, visible, demoOn, screensNow } from "./fleet.js";
 import { BEACONS_KEY, BEACON_WORDS, fetchBeacon } from "./beacons.js";
 import { CARGO_KEY, CARGO_POLL_MS, crates, fetchCargo } from "./cargo.js";
 import { COLLISIONS_KEY, COLLISIONS_POLL_MS, COMMS_TRAVEL_MS, COMMS_LINGER_MS, ticketKey, formations, collisionsAmong, fetchCheckout, fetchRepoKey, fetchChangedPaths, travelPoint, dotsBetween } from "./links.js";
@@ -16,11 +16,23 @@ import { PRS_KEY, PRS_POLL_MS, fetchPr, hasOwnPr, markPrDue, prFor, prLine } fro
 import { phase, PHASE_KEY, DEMO_TRANSMISSION } from "./demo.js";
 import { transmission } from "./tad.js";
 import { openSectorMenu } from "./sector-menu.js";
+import { COLLAPSED_KEY, COLLAPSE_CHOICES_KEY, QUIET_MS, collapsing } from "./collapse.js";
 import { PIXEL, MOTION, SPACE, AMBIENT_MS, colors, pulse, scenery, trafficOn, stillness, loop, frames } from "./tokens.js";
 
 // Sprite sizes on screen. art.py draws them at double detail, so most show
 // at 1.5x their pixel grid to stay the same size on the map.
 const STATION = { w: 57, h: 45 };
+// A collapsed sector (see collapse.js): a small station near the top of its
+// box, its ships orbiting it, and its name plate under the orbit. Its spot is
+// kept where a full station's would be, so pins and drags work the same.
+const MINI = { w: 33, h: 30 };
+const MINI_SHIP = { w: 24, h: 12 };
+const SMALL = { w: 100, h: 66, cy: 22 };
+const ORBIT = { rx: 36, ry: 14, ms: 30000 };
+const MAX_ORBITERS = 6;
+// Collapsed sectors line up along the bottom of the station area, about
+// this far apart.
+const BELT_SLOT = 110;
 // Crates stand beside a station, above its nameplate.
 const CRATE = { w: 18, h: 14 };
 // A press has to move this far before it's a drag rather than a click.
@@ -103,13 +115,40 @@ function pinned(pin, width, height, size) {
   };
 }
 
-function chart(width, height, sectors, pins, reviewing) {
+// The box a collapsed sector covers, for a station spot.
+function smallBox(spot) {
+  return { x: spot.x + STATION.w / 2 - SMALL.w / 2, y: spot.y + STATION.h / 2 - SMALL.cy, w: SMALL.w, h: SMALL.h };
+}
+
+// Collapsed sectors that aren't pinned share rows along the bottom of the
+// station area, and the open ones fill the grid above them.
+function chart(width, height, sectors, pins, reviewing, collapsed = new Set()) {
   const zone = zones(width, height);
   if (pins.hall) zone.hall = pinned(pins.hall, width, height, { w: HALL.w, h: HALL_BLOCK });
   zone.couriers = reviewing ? courierDock(zone.hall) : null;
-  const region = zone.stations;
+  const belt = sectors.filter((s) => collapsed.has(s.id) && !pins.stations?.[s.id]);
+  const beltCols = Math.max(1, Math.floor(zone.stations.w / BELT_SLOT));
+  const beltH = Math.ceil(belt.length / beltCols) * SMALL.h;
+  // The belt sits under the station area when the map has room below it,
+  // and takes the bottom of the area when it doesn't.
+  const beltTop = Math.min(zone.stations.y + zone.stations.h, height - 8 - beltH);
+  const region = { ...zone.stations, h: belt.length ? beltTop - zone.stations.y : zone.stations.h };
+  const small = new Map(belt.map((s, i) => {
+    const row = Math.floor(i / beltCols);
+    const inRow = Math.min(beltCols, belt.length - row * beltCols);
+    const middle = region.x + (region.w / inRow) * ((i % beltCols) + 0.5);
+    const top = beltTop + row * SMALL.h;
+    return [s.id, { x: middle - STATION.w / 2, y: top + SMALL.cy - STATION.h / 2 }];
+  }));
+  for (const s of sectors) {
+    const pin = pins.stations?.[s.id];
+    if (collapsed.has(s.id) && pin) small.set(s.id, pinned(pin, width, height, STATION));
+  }
+  sectors = sectors.filter((s) => !collapsed.has(s.id));
   const n = Math.max(1, sectors.length);
-  const cols = Math.min(n, Math.max(1, Math.ceil(Math.sqrt((n * region.w) / region.h / 1.6))));
+  // Columns follow the whole station area's shape, so the belt only makes
+  // rows shorter and never squeezes stations closer side by side.
+  const cols = Math.min(n, Math.max(1, Math.ceil(Math.sqrt((n * region.w) / zone.stations.h / 1.6))));
   const rows = Math.ceil(n / cols);
   const cell = { w: region.w / cols, h: region.h / rows };
   const stations = new Map(sectors.map((s, i) => {
@@ -120,7 +159,7 @@ function chart(width, height, sectors, pins, reviewing) {
     const pin = pins.stations?.[s.id];
     return [s.id, pin ? pinned(pin, width, height, STATION) : { x, y: clamp(y, 40, height - STATION.h - 40) }];
   }));
-  return { ...zone, stations };
+  return { ...zone, stations, small };
 }
 
 // Room above a station for its pull request beacon.
@@ -163,6 +202,7 @@ function settle(spots, tagged, plates, map, width, height) {
     // width clear. Every station keeps room for a drift tag, so ships don't
     // move when one appears.
     ...[...map.stations.values()].map((st) => ({ x: st.x - 20, y: st.y - BEACON_H, w: Math.max(STATION.w + 40, LABEL_W), h: STATION.h + 24 + BEACON_H + DRIFT_H })),
+    ...[...map.small.values()].map(smallBox),
     { x: map.hall.x, y: map.hall.y, w: HALL.w, h: HALL_BLOCK },
     { x: map.lattice.x, y: map.lattice.y, w: LATTICE, h: LATTICE },
     ...(map.couriers ? [map.couriers] : []),
@@ -404,6 +444,22 @@ function missionPips(t, pr) {
     }));
 }
 
+function openShipMenu(cx, a) {
+  cx.stop_propagation();
+  openOverlay({ mod: "flotilla-map", props: { role: "ship-menu", address: a.address }, kind: "popup", at: "pointer", width: 240, height: 232 });
+}
+
+// One click selects the ship and asks TAD-OHW for a report; the second
+// click of a double-click goes to its tab.
+function clickShip(event, a) {
+  if (event.click_count >= 2) {
+    command("agent.focus", { terminal: a.address });
+    return;
+  }
+  setShared(SELECTED, a.address);
+  setShared(REPORT, { address: a.address, at: Date.now() });
+}
+
 // `peek` is what its tooltip quotes from the agent, and `onHover` asks for a
 // fresh one.
 function ship(a, spot, t, { selected = false, plate = "name", motion = FLY, turning = null, helpers = [], peek = null, onHover = null, pr = null, health = null } = {}) {
@@ -440,20 +496,8 @@ function ship(a, spot, t, { selected = false, plate = "name", motion = FLY, turn
     .on_hover((hovered, cx) => {
       if (hovered && onHover) onHover(a, cx);
     })
-    .on_mouse_down("right", (_e, cx) => {
-      cx.stop_propagation();
-      openOverlay({ mod: "flotilla-map", props: { role: "ship-menu", address: a.address }, kind: "popup", at: "pointer", width: 240, height: 232 });
-    })
-    // One click selects the ship and asks TAD-OHW for a report; the second
-    // click of a double-click goes to its tab.
-    .on_click((event) => {
-      if (event.click_count >= 2) {
-        command("agent.focus", { terminal: a.address });
-        return;
-      }
-      setShared(SELECTED, a.address);
-      setShared(REPORT, { address: a.address, at: Date.now() });
-    })
+    .on_mouse_down("right", (_e, cx) => openShipMenu(cx, a))
+    .on_click((event) => clickShip(event, a))
     .child(
       div().relative().p(2).border(1).border_color(selected ? c.interactive : "#00000000")
         .child(hull)
@@ -678,6 +722,89 @@ function station(s, spot, t, beacon, load, drift, drag, light) {
     .when(Boolean(tag), (el) => el.child(driftLabel(t, s, tag)));
 }
 
+// Where the k-th of n ships orbiting a collapsed station is, from the
+// station's middle. The orbit turns once every ORBIT.ms, stepped with the
+// ambient clock; `now` is 0 when motion rests. Ships on the near side pass
+// left to right.
+function orbitAt(k, n, now) {
+  const angle = (2 * Math.PI * k) / n - (2 * Math.PI * (now % ORBIT.ms)) / ORBIT.ms;
+  return { x: Math.round(ORBIT.rx * Math.cos(angle)), y: Math.round(ORBIT.ry * Math.sin(angle)) };
+}
+
+// Map spots for the ships of collapsed sectors, placed so a ship's hull
+// center (see hullCenter) is its orbiter's middle. Links and departures
+// start from there.
+function orbitSpots(map, crew, now) {
+  const spots = new Map();
+  const bySector = new Map();
+  for (const a of crew) bySector.set(a.space, [...(bySector.get(a.space) ?? []), a]);
+  for (const [id, ships] of bySector) {
+    const box = smallBox(map.small.get(id));
+    const shown = ships.slice(0, MAX_ORBITERS);
+    shown.forEach((a, k) => {
+      const at = orbitAt(k, shown.length, now);
+      spots.set(a.address, { x: box.x + SMALL.w / 2 + at.x - 2 - SHIP.w / 2, y: box.y + SMALL.cy + at.y - 2 - SHIP.h / 2 });
+    });
+  }
+  return spots;
+}
+
+// A collapsed sector: a small station and its ships in a close orbit, the
+// details in the tooltip. Clicks and drags work as on a full station; the
+// ships take their own clicks. Ships on the far side of the orbit pass
+// behind the station.
+function smallStation(s, spot, t, { crew, beacon, load, drift, drag, light, selected, now }) {
+  const c = colors(t);
+  const box = smallBox(spot);
+  const shown = crew.slice(0, MAX_ORBITERS);
+  const orbiters = shown.map((a, k) => ({ a, at: orbitAt(k, shown.length, now) }));
+  const orbiter = ({ a, at }) => div()
+    .id(`orbiter-${a.address}`)
+    .absolute()
+    .left(SMALL.w / 2 + at.x - MINI_SHIP.w / 2 - 1)
+    .top(SMALL.cy + at.y - MINI_SHIP.h / 2 - 1)
+    .border(1)
+    .border_color(a.address === selected ? c.interactive : "#00000000")
+    .tooltip(`${callsign(a)} · ${label(a)} · click for a report, double-click to go there`)
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+    .on_mouse_down("right", (_e, cx) => openShipMenu(cx, a))
+    .on_click((event, cx) => {
+      cx.stop_propagation();
+      clickShip(event, a);
+    })
+    .child(image(`mods/flotilla-map/ship-mini-${SHIP_POSE[a.status]}.svg`).w(MINI_SHIP.w).h(MINI_SHIP.h));
+  const files = load?.files ?? 0;
+  const tag = driftTag(drift);
+  const tip = [
+    `${s.name} · collapsed`,
+    crew.length ? `${crew.length} ${crew.length === 1 ? "ship" : "ships"} docked` : "no ships",
+    files ? `${files} uncommitted ${files === 1 ? "file" : "files"}` : null,
+    beacon ? `PR #${beacon.number} ${BEACON_WORDS[beacon.kind].toLowerCase()}` : null,
+    tag ? (tag.kind === "conflicts" ? `merging ${drift.base} would conflict` : `${drift.behind} commits behind ${drift.base}`) : null,
+    "click to go there, right-click for more",
+  ].filter(Boolean).join(" · ");
+  return div()
+    .id(`station-${s.id}`)
+    .absolute()
+    .left(box.x)
+    .top(box.y)
+    .w(SMALL.w)
+    .h(SMALL.h)
+    .tooltip(tip)
+    .cursor_grab()
+    .on_mouse_down("left", (e) => drag.start("station", s.id, e, spot))
+    .on_click(() => {
+      if (!drag.wasDrag()) command("space.select", { id: s.id });
+    })
+    .on_mouse_down("right", (_e, cx) => openSectorMenu(cx, s))
+    .children(orbiters.filter((o) => o.at.y < 0).map(orbiter))
+    .child(image(`mods/flotilla-map/station-mini-${light}.svg`).absolute()
+      .left(Math.round((SMALL.w - MINI.w) / 2)).top(SMALL.cy - MINI.h / 2).w(MINI.w).h(MINI.h))
+    .children(orbiters.filter((o) => o.at.y >= 0).map(orbiter))
+    .child(h_flex().absolute().left(0).right(0).top(SMALL.h - NAMEPLATE_H).justify_center()
+      .child(nameplate(t, s.name, c.faint, SMALL.w)));
+}
+
 // Scenery behind everything: [art, left, top, width, height]. It all draws
 // at the scenery strength so the ships and stations stand in front of it.
 function backdrop(width, height) {
@@ -731,7 +858,7 @@ const LAUNCH_PAD_MS = 300;
 
 // The middle of a ship's home station, where new ships launch from.
 function pad(map, a, height) {
-  const home = map.stations.get(a.space) ?? { x: 20, y: height / 2 };
+  const home = map.stations.get(a.space) ?? map.small.get(a.space) ?? { x: 20, y: height / 2 };
   return { x: home.x + (STATION.w - SHIP.w) / 2, y: home.y + (STATION.h - SHIP.h) / 2 };
 }
 
@@ -1149,6 +1276,11 @@ export class Scene {
     this.lastHelpers = new Map();
     this.returning = new Map();
     this.demoPhase = null;
+    // When each quiet sector went quiet, and which were collapsed last frame
+    // (null before the first), so ships launch again when theirs opens.
+    // Sectors collapsed before a restart stay collapsed while still quiet.
+    this.quietSince = Object.fromEntries((shared(COLLAPSED_KEY) ?? []).map((id) => [id, Date.now() - QUIET_MS]));
+    this.lastCollapsed = null;
     this.puffs = new Map();
     this.puffCount = 0;
     // Pull request beacons, while the window is on screen and the real fleet
@@ -1249,6 +1381,9 @@ export class Scene {
         if (changed) cx.notify();
         return;
       }
+      // A sector that has been quiet long enough collapses even when nothing
+      // else redraws the map. A change is shared, which redraws it.
+      this.updateCollapse(fleetNow(), sectorsNow(), beaconsNow(), prsNow());
       if (trafficOn() && !stillness() && (!this.drone || now >= this.drone.until - DRONE_TURN_EARLY_MS)) {
         this.drone = nextDroneLeg(this.drone, this.size, now);
         changed = true;
@@ -1271,6 +1406,17 @@ export class Scene {
       }
       if (changed) cx.notify();
     });
+  }
+
+  // Works out which sectors are collapsed (see collapse.js) and shares it,
+  // and the menu's choices that still apply, only when they change.
+  updateCollapse(fleet, sectors, beacons, prs) {
+    const choices = shared(COLLAPSE_CHOICES_KEY) ?? {};
+    const found = collapsing({ sectors, fleet, beacons, prs, choices, quietSince: this.quietSince, now: Date.now(), wait: demoOn() ? 0 : QUIET_MS });
+    this.quietSince = found.quietSince;
+    if (JSON.stringify(found.choices) !== JSON.stringify(choices)) setShared(COLLAPSE_CHOICES_KEY, found.choices);
+    if (JSON.stringify(found.collapsed) !== JSON.stringify(shared(COLLAPSED_KEY) ?? [])) setShared(COLLAPSED_KEY, found.collapsed);
+    return new Set(found.collapsed);
   }
 
   // A new ship waits on its station's pad for a moment, so its first frame
@@ -1615,7 +1761,18 @@ export class Scene {
     const dismissed = new Set(shared(MAINCI_DISMISSED_KEY) ?? []);
     const redMain = Object.values(mainCiNow()).filter((ci) => ci.state === "red" && !dismissed.has(ci.url));
     const { width, height } = this.size;
-    const map = chart(width, height, sectors, shared(PINS_KEY) ?? {}, reviews.length > 0);
+    const collapsed = this.updateCollapse(fleet, sectors, beacons, prs);
+    const map = chart(width, height, sectors, shared(PINS_KEY) ?? {}, reviews.length > 0, collapsed);
+    // Ships of collapsed sectors orbit their small station; the rest take
+    // berths. A sector that just opened launches its ships again.
+    const open = fleet.filter((a) => !collapsed.has(a.space));
+    const tucked = fleet.filter((a) => collapsed.has(a.space));
+    if (this.lastCollapsed) {
+      for (const a of open) if (this.lastCollapsed.has(a.space)) this.launching.set(a.address, Date.now());
+    }
+    this.lastCollapsed = collapsed;
+    const orbitNow = stillness() ? 0 : Date.now();
+    const orbits = orbitSpots(map, tucked, orbitNow);
     // Each station's antenna light: the status of its sector's most recently
     // changed chat, or idle when it has none.
     const latest = new Map();
@@ -1626,7 +1783,9 @@ export class Scene {
     // everything else find their places again on drop.
     const dragged = this.drag?.moved ? this.drag : null;
     const drawnAt = (kind, id, spot) => (dragged && dragged.kind === kind && dragged.id === id ? dragged.at : spot);
-    const { spots, plates } = berths(fleet, map, width, height, shared(SELECTED));
+    const berthed = berths(open, map, width, height, shared(SELECTED));
+    const plates = berthed.plates;
+    const spots = new Map([...berthed.spots, ...orbits]);
     this.trackArrivalsAndDepartures(spots, width, height);
     // Kept after the agent is gone, so a departing ship keeps its hull.
     for (const a of fleet) this.classes.set(a.address, shipClass(a));
@@ -1636,7 +1795,7 @@ export class Scene {
     for (const address of this.peeks.keys()) {
       if (!spots.has(address)) this.peeks.delete(address);
     }
-    const drawn = new Map(fleet.map((a) => [a.address, this.launching.has(a.address) ? pad(map, a, height) : spots.get(a.address)]));
+    const drawn = new Map(fleet.map((a) => [a.address, this.launching.has(a.address) && !collapsed.has(a.space) ? pad(map, a, height) : spots.get(a.address)]));
     this.trackTurns(drawn);
     this.trackHelpers(helpers, fleet, map, height);
     // Ship names for the links' tooltips, worked out only when asked for.
@@ -1649,7 +1808,7 @@ export class Scene {
       return names.get(address);
     };
     const where = demoOn() ? null : new Map(panes().filter((p) => p.terminal).map((p) => [p.pane, p]));
-    const groups = formations(fleet.filter((a) => drawn.get(a.address)).map((a) => ({
+    const groups = formations(open.filter((a) => drawn.get(a.address)).map((a) => ({
       address: a.address,
       key: ticketKey(a.demo ? a.branch : where.get(a.pane)?.branch, a.tab_name) ?? ticketKey(nameOf(a.address)),
       spot: drawn.get(a.address),
@@ -1658,7 +1817,8 @@ export class Scene {
     // Collision tags keep off stations and ships.
     const tagTaken = [
       ...[...map.stations.values()].map((st) => ({ x: st.x - 20, y: st.y - BEACON_H, w: STATION.w + 40, h: STATION.h + 24 + BEACON_H })),
-      ...fleet.filter((a) => drawn.get(a.address)).map((a) => shipBox(drawn.get(a.address), false)),
+      ...[...map.small.values()].map(smallBox),
+      ...open.filter((a) => drawn.get(a.address)).map((a) => shipBox(drawn.get(a.address), false)),
     ];
     const linkParts = [
       ...formationLinks(t, groups, nameOf),
@@ -1731,7 +1891,17 @@ export class Scene {
       .child(hall)
       .when(reviews.length > 0, (el) => el.child(couriers(t, reviews, courierDock(hallSpot))))
       .children(sectors.filter((s) => map.stations.has(s.id)).map((s) => station(s, drawnAt("station", s.id, map.stations.get(s.id)), t, beacons[s.id], cargo[s.id], drift[s.id], this.dragApi, latest.get(s.id)?.status ?? "idle")))
-      .children(fleet.map((a) => ship(a, drawn.get(a.address), t, {
+      .children(sectors.filter((s) => map.small.has(s.id)).map((s) => smallStation(s, drawnAt("station", s.id, map.small.get(s.id)), t, {
+        crew: tucked.filter((a) => a.space === s.id),
+        beacon: beacons[s.id],
+        load: cargo[s.id],
+        drift: drift[s.id],
+        drag: this.dragApi,
+        light: latest.get(s.id)?.status ?? "idle",
+        selected,
+        now: orbitNow,
+      })))
+      .children(open.map((a) => ship(a, drawn.get(a.address), t, {
         selected: a.address === selected,
         pr: prs[a.address] ?? null,
         peek: this.peeks.get(a.address)?.text ?? null,

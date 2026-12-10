@@ -414,8 +414,10 @@ export class Log {
     // list or map arrives.
     this.inbox = null;
     this.mainCi = null;
-    // Each ship's health from the last call, by address.
+    // Each ship's health from the last call, by address, and the sectors
+    // collapsed on the map. Null until the first arrives.
     this.screens = null;
+    this.collapsed = null;
     this.history = [];
     this.flights = new Map(fleet.map((a) => [a.address, [{ status: a.status, from: a.since ?? Date.now() }]]));
     this.known = new Map(fleet.map((a) => [a.address, { status: a.status, name: label(a), since: a.since }]));
@@ -673,6 +675,26 @@ export class Log {
   }
 
   // Puts new events at the top of the log and its history.
+  // Adds a line when a collapsed sector opens again because something
+  // happened there, and returns it. Opening it yourself (switching to it,
+  // or Expand sector) isn't news. The first list is where the log starts;
+  // null means none has arrived yet.
+  trackCollapsed(collapsed, sectors, choices) {
+    if (collapsed === null) return [];
+    const before = this.collapsed;
+    this.collapsed = new Set(collapsed);
+    if (!before) return [];
+    const now = Date.now();
+    const events = [];
+    for (const id of before) {
+      const s = sectors.find((x) => x.id === id);
+      if (this.collapsed.has(id) || !s || s.active || choices[id] === "expand") continue;
+      events.push({ kind: "wake", text: `[${s.name} is back in action.]`, at: now });
+    }
+    this.remember(events);
+    return events;
+  }
+
   remember(events) {
     if (!events.length) return;
     const newest = [...events].reverse();

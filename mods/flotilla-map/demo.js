@@ -43,6 +43,15 @@ const DEMO_BRANCHES = {
   "demo-s3-1": "chore/4325-ci-cache",
 };
 
+// labs goes quiet for four phases out of eight: its ships dock and its
+// beacon and pull requests go still, so it collapses on the map and opens
+// again.
+const QUIET_SECTOR = "demo-s4";
+
+function quietNow(sectorId, p) {
+  return sectorId === QUIET_SECTOR && p % 8 >= 4;
+}
+
 const URGENCY = { blocked: 3, done: 2, working: 1, idle: 0 };
 
 function mostUrgent(statuses) {
@@ -67,7 +76,7 @@ export function demoFleet(now) {
     sector.missions.forEach((mission, mi) => {
       const address = `${sector.id}-${mi}`;
       if (TRANSIENT.has(address) && (p + si) % 4 === 0) return;
-      const status = CYCLE[(p + si * 3 + mi * 2) % CYCLE.length];
+      const status = quietNow(sector.id, p) ? "idle" : CYCLE[(p + si * 3 + mi * 2) % CYCLE.length];
       agents.push({
         address,
         demo: true,
@@ -160,7 +169,7 @@ export function demoBeacons(now) {
     // A comment lands every couple of phases, so "new comments" shows too.
     const comments = Math.floor((p + si) / 2);
     const recent = [0, 1].map((k) => ({ who: kind === "changes" && k === 0 ? "ada" : DEMO_REVIEWERS[(comments - k + 3) % 3], at: String(comments - k).padStart(8, "0"), kind: kind === "changes" && k === 0 ? "changes" : "comment" }));
-    if (kind) beacons[sector.id] = { kind, number: 4200 + si * 7, url: "", sector: sector.name, sectorId: sector.id, failures, feedback: { count: comments, recent } };
+    if (kind && !quietNow(sector.id, p)) beacons[sector.id] = { kind, number: 4200 + si * 7, url: "", sector: sector.name, sectorId: sector.id, failures, feedback: { count: comments, recent } };
   });
   return beacons;
 }
@@ -248,7 +257,7 @@ export function demoPrs(now) {
   const prs = {};
   demoFleet(now).forEach((a, i) => {
     const stage = DEMO_PR_STAGES[(i + Math.floor(p / 3)) % DEMO_PR_STAGES.length];
-    if (stage) prs[a.address] = { ...stage, number: 4300 + i, url: "" };
+    if (stage && !quietNow(a.space, p)) prs[a.address] = { ...stage, number: 4300 + i, url: "" };
   });
   return prs;
 }

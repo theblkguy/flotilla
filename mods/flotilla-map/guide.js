@@ -68,13 +68,15 @@ export class Guide {
       ["Double-click a ship", "go to its tab"],
       ["Right-click a ship", "go, report, rename, interrupt or close"],
       ["Click a station", "switch to that sector"],
-      ["Right-click a sector or station", "start a mission there, or close the sector"],
+      ["Right-click a sector or station", "start a mission there with the agent you pick, collapse it, or close it"],
+      ["Right-click a mission", "close it"],
       ["Right-click the map or list", "switch sectors, or start one in a folder you choose"],
       ["« and »", "fold or open the sector list and TAD-OHW"],
       ["Hover a ship", "see its agent's latest line"],
       ["Click L1LY", "go to the delivery that has waited longest"],
       ["Click a station's crates", "open Changes on that sector"],
       ["Drag a station or L1LY", "move it; right-click the map to reset the layout"],
+      ["Drag a sector card", "move it up or down the list; the numerals follow"],
       ["Board", "open the mission board: every ship in one table, the ones that need you first"],
       ["Next (3) »", "on TAD-OHW's card: go to the next thing that needs you; All clear when nothing does"],
       ["Hide map", "give the terminal the whole height"],
@@ -112,6 +114,8 @@ export class Guide {
         ]))
         .child(section(t, "THE MAP", [
           entry(t, sprite("station-working", 57, 45), "Stations are sectors", "Each Herdr space is a sector. Its tabs are missions. The antenna light shows its latest chat's status, in the same colors as TAD-OHW's mic, and pulses red when that chat needs you. Drag a station to move it."),
+          entry(t, h_flex().items_center().gap(2).child(sprite("ship-mini-docked", 24, 12)).child(sprite("station-mini-idle", 33, 30)), "Collapsed sectors",
+            "A sector you're not in whose ships have all been docked for 5 minutes, with nothing on it moving, shrinks to a small station along the bottom of the map with its ships in a close orbit, so the busy sectors get the room. It opens as soon as anything happens there, and TAD-OHW says so. Hover it for its ships, cargo and PR. Its card in the sector list collapses too. Click ▼ or ► beside a card's name, or right-click a sector, to collapse or expand it yourself."),
           entry(t, sprite("hall", 98, 42), "L1LY", "Deliveries wait here until you review them. Click it to go to the one that has waited longest. Drag it to move it."),
           entry(t, sprite("courier", 20, 12), "Review requests",
             "A courier docks beside L1LY for each open pull request where someone asked for your review. Click one to open it on GitHub. It turns amber after a day of waiting and red after two. A bright dot above one means new commits since your review."),
@@ -168,7 +172,7 @@ const STEPS = [
   {
     title: "Sectors and missions",
     art: [["station-working", 57, 45], ["station-blocked", 57, 45]],
-    text: "Each Herdr space is a sector with its own station, listed on the left. Its tabs are missions. A station's antenna light shows its latest chat: amber working, red needs you, green delivered. Drag a station anywhere on the map.",
+    text: "Each Herdr space is a sector with its own station, listed on the left. Its tabs are missions. Drag a card in the list to reorder them. A station's antenna light shows its latest chat: amber working, red needs you, green delivered. Drag a station anywhere on the map. A quiet sector collapses to a small station at the bottom, its docked ships in orbit, and opens again when something happens there.",
   },
   {
     title: "Reading a ship",

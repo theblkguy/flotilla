@@ -798,3 +798,27 @@ burst("flare", 13, "#ffd98a", "#ffc04d")
 for heading in DEPART_HEADINGS:
     warp(f"warp-{heading:03d}", heading)
 ring("ring")
+
+# A collapsed sector: a small cousin of the station, with the same antenna
+# light, and its docked ships as tiny hulls in a close orbit around it.
+STATION_MINI = [
+    "....AA....",
+    "....DD....",
+    "..RRRRRR..",
+    ".R..WW..R.",
+    "R..WGGW..R",
+    "R..WYYW..R",
+    ".R..WW..R.",
+    "..RRRRRR..",
+    "....DD....",
+]
+for status, light in STATION_LIGHTS.items():
+    lit(f"station-mini-{status}", STATION_MINI, {**BUILDING_PAL, "A": light}, flat="AY")
+
+SHIP_MINI = [
+    "FF.....",
+    "LFWWWNn",
+    "FF.....",
+]
+for pose, light in SHIP_LIGHTS.items():
+    lit(f"ship-mini-{pose}", SHIP_MINI, {**SHIP_PAL, "L": light}, flat="Ln")

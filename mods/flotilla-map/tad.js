@@ -11,6 +11,7 @@ import { DEMO_TRANSMISSION, DEMO_PROMPT } from "./demo.js";
 import { PIXEL, MOTION, SPACE, colors, pulse, loop, stillness } from "./tokens.js";
 import { framed, button } from "./ui.js";
 import { attentionQueue } from "./attention.js";
+import { COLLAPSED_KEY, COLLAPSE_CHOICES_KEY } from "./collapse.js";
 
 const LOG_SIZE = 8;
 // His 34x46 sprite at 3x, in a frame with room to bob.
@@ -604,6 +605,7 @@ export class Tad {
       ...this.log.trackCollisions(collisions),
       ...this.log.trackComms(comms),
       ...this.log.trackScreens(screens, fleet),
+      ...this.log.trackCollapsed(shared(COLLAPSED_KEY) ?? null, sectorsNow(), shared(COLLAPSE_CHOICES_KEY) ?? {}),
     ];
     // Any news wakes him.
     if (events.length) {
