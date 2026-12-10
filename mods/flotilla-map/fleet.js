@@ -1,7 +1,8 @@
 import { div } from "gpui-kit";
 import { agents, spaces, terminals, shared, focused, layoutOptions, run, exec, window as appWindow } from "herdr";
 import { MOTION, scenery, loop } from "./tokens.js";
-import { demoFleet, demoSpaces, demoHelpers, demoBeacons, demoCargo, demoDrift, demoReviews, demoPrs, demoInbox, demoMainCi } from "./demo.js";
+import { demoFleet, demoSpaces, demoHelpers, demoBeacons, demoCargo, demoDrift, demoReviews, demoPrs, demoInbox, demoMainCi, demoComms, demoCollisions, demoScreens } from "./demo.js";
+import { COLLISIONS_KEY } from "./links.js";
 import { BEACONS_KEY } from "./beacons.js";
 import { CARGO_KEY } from "./cargo.js";
 import { DRIFT_KEY } from "./drift.js";
@@ -10,6 +11,7 @@ import { PRS_KEY, prReports } from "./prs.js";
 import { INBOX_KEY } from "./inbox.js";
 import { MAINCI_KEY } from "./mainci.js";
 import { SUBAGENTS_KEY } from "./subagents.js";
+import { COMMS_KEY, SCREENS_KEY } from "./screens.js";
 
 // Where every role gets its data: the real fleet, or the made-up one when the
 // layout's "Demo fleet" option is on.
@@ -63,6 +65,21 @@ export function beaconsNow() {
 // Each sector's uncommitted changes, by sector id.
 export function cargoNow() {
   return demoOn() ? demoCargo(Date.now()) : (shared(CARGO_KEY) ?? {});
+}
+
+// Recent messages between agents, oldest first (see links.js).
+export function commsNow() {
+  return demoOn() ? demoComms(Date.now()) : (shared(COMMS_KEY) ?? []);
+}
+
+// Pairs of ships changing the same files in two checkouts of one repo.
+export function collisionsNow() {
+  return demoOn() ? demoCollisions(Date.now()) : (shared(COLLISIONS_KEY) ?? []);
+}
+
+// Each ship's health read from its screen, by address: { context, stalledFor }.
+export function screensNow() {
+  return demoOn() ? demoScreens(Date.now()) : (shared(SCREENS_KEY) ?? {});
 }
 
 // Unread GitHub notifications other than review requests, newest first.
@@ -369,6 +386,8 @@ const INBOX_NEWS = {
   comment: { text: (name, title) => `[New comment on ${name} · "${title}"]`, say: null, type: "Issue" },
 };
 const INBOX_TITLE_CHARS = 40;
+// A collision's log line lists this many of its files.
+const COLLISION_FILES_SHOWN = 3;
 
 function helperName(h) {
   return h.name || h.address;
@@ -378,6 +397,8 @@ function helperName(h) {
 // long meeting, and a few status changes per ship for its flight log.
 const HISTORY_SIZE = 200;
 const FLIGHT_SEGMENTS = 8;
+// TAD-OHW mentions a ship's context once it drops under this percent.
+const LOW_CONTEXT = 10;
 
 export class Log {
   constructor(fleet, helpers, beacons, cargo, size, day) {
@@ -393,6 +414,8 @@ export class Log {
     // list or map arrives.
     this.inbox = null;
     this.mainCi = null;
+    // Each ship's health from the last call, by address.
+    this.screens = null;
     this.history = [];
     this.flights = new Map(fleet.map((a) => [a.address, [{ status: a.status, from: a.since ?? Date.now() }]]));
     this.known = new Map(fleet.map((a) => [a.address, { status: a.status, name: label(a), since: a.since }]));
@@ -568,6 +591,87 @@ export class Log {
     return events;
   }
 
+  // Adds an entry when two ships start changing the same files, and one when
+  // they stop, and returns them. Names are kept from when a collision was
+  // first seen, so its end still reads right after a ship has gone. The
+  // first list is where the log starts. Null means no list has arrived yet.
+  trackCollisions(list) {
+    if (list === null) return [];
+    const before = this.collisions;
+    const name = (address) => this.known.get(address)?.name ?? address;
+    const key = (x) => x.ships.join(" ");
+    this.collisions = new Map(list.map((x) => [key(x), before?.get(key(x)) ?? x.ships.map(name)]));
+    if (!before) return [];
+    const now = Date.now();
+    const events = [];
+    for (const x of list) {
+      if (before.has(key(x))) continue;
+      const [a, b] = this.collisions.get(key(x));
+      const shown = x.files.slice(0, COLLISION_FILES_SHOWN).join(", ");
+      const more = x.count > COLLISION_FILES_SHOWN ? ` and ${x.count - COLLISION_FILES_SHOWN} more` : "";
+      events.push({
+        kind: "blocked",
+        text: `[Collision course: ${a} and ${b} both changed ${x.count} ${x.count === 1 ? "file" : "files"}: ${shown}${more}.]`,
+        say: `Collision course. ${a} and ${b}.`,
+        address: x.ships[0],
+        // Red and spoken like an alert, but no agent is waiting on you, so
+        // it isn't counted or answered as one.
+        collision: true,
+        at: now,
+      });
+    }
+    for (const [k, [a, b]] of before) {
+      if (!this.collisions.has(k)) events.push({ kind: "working", text: `[${a} and ${b} are clear of each other.]`, at: now });
+    }
+    this.remember(events);
+    return events;
+  }
+
+  // Adds an entry for each new message between agents and returns them. A
+  // message is known by its sender, receiver and when it was first seen. The
+  // first list is where the log starts. Null means no list has arrived yet.
+  trackComms(list) {
+    if (list === null) return [];
+    const before = this.comms;
+    const key = (m) => `${m.from} ${m.to} ${m.at}`;
+    this.comms = new Set(list.map(key));
+    if (!before) return [];
+    const now = Date.now();
+    const name = (address) => this.known.get(address)?.name ?? address;
+    const events = list.filter((m) => !before.has(key(m))).map((m) => ({
+      kind: "launch",
+      text: `[${name(m.from)} → ${name(m.to)}: "${shortTitle(m.text)}"]`,
+      address: m.from,
+      at: now,
+    }));
+    this.remember(events);
+    return events;
+  }
+
+  // Adds an entry when a ship drops under 10% context, and when a working
+  // ship's screen stops changing, and returns them. A ship's first health is
+  // where its log starts. Null means no health has arrived yet.
+  trackScreens(screens, fleet) {
+    if (screens === null) return [];
+    const before = this.screens ?? {};
+    const now = Date.now();
+    const events = [];
+    for (const a of fleet) {
+      const was = before[a.address];
+      const health = screens[a.address];
+      if (!was || !health) continue;
+      if (health.context !== null && health.context < LOW_CONTEXT && (was.context === null || was.context >= LOW_CONTEXT)) {
+        events.push({ kind: "working", text: `[${label(a)} is low on context: ${health.context}% left.]`, address: a.address, at: now });
+      }
+      if (a.status === "working" && health.stalledFor !== null && was.stalledFor === null) {
+        events.push({ kind: "working", text: `[${label(a)}: no visible progress for ${Math.round(health.stalledFor / 60000)}m. It may be stuck.]`, address: a.address, at: now });
+      }
+    }
+    this.screens = screens;
+    this.remember(events);
+    return events;
+  }
+
   // Puts new events at the top of the log and its history.
   remember(events) {
     if (!events.length) return;
@@ -623,7 +727,7 @@ export class Log {
         day.deliveries += 1;
         const sector = sectorOf.get(e.address) ?? "unknown";
         day.sectors[sector] = (day.sectors[sector] ?? 0) + 1;
-      } else if (e.kind === "blocked" && e.address) day.alerts += 1;
+      } else if (e.kind === "blocked" && e.address && !e.collision) day.alerts += 1;
       else if (e.kind === "blocked" && e.sector) day.ciFailures += 1;
       else if (e.kind === "cargo") day.commits += 1;
       else if (e.kind === "launch" && e.address && e.text.startsWith("[New probe")) day.launches += 1;

@@ -1,11 +1,13 @@
 import { div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, settings, shared, setShared, openOverlay, checking, hc, panes } from "herdr";
-import { PINS_KEY, SELECTED, REPORT, label, shipSprite, shipClass, departSprite, callsign, starfield, fleetNow, sectorsNow, helpersNow, beaconsNow, cargoNow, driftNow, reviewsNow, prsNow, mainCiNow, command, openUrl, visible, demoOn } from "./fleet.js";
+import { PINS_KEY, SELECTED, REPORT, label, shipSprite, shipClass, departSprite, callsign, starfield, fleetNow, sectorsNow, helpersNow, beaconsNow, cargoNow, commsNow, collisionsNow, driftNow, reviewsNow, prsNow, mainCiNow, command, openUrl, visible, demoOn, screensNow } from "./fleet.js";
 import { BEACONS_KEY, BEACON_WORDS, fetchBeacon } from "./beacons.js";
 import { CARGO_KEY, CARGO_POLL_MS, crates, fetchCargo } from "./cargo.js";
+import { COLLISIONS_KEY, COLLISIONS_POLL_MS, COMMS_TRAVEL_MS, COMMS_LINGER_MS, ticketKey, formations, collisionsAmong, fetchCheckout, fetchRepoKey, fetchChangedPaths, travelPoint, dotsBetween } from "./links.js";
 import { DRIFT_KEY, DRIFT_POLL_MS, driftTag, fetchDrift } from "./drift.js";
-import { SUBAGENTS_KEY, SUBAGENTS_POLL_MS, fetchSubagents } from "./subagents.js";
+import { SUBAGENTS_KEY, subagentsFrom } from "./subagents.js";
+import { SCREENS_KEY, SCREEN_POLL_MS, RESTING_READ_MS, STALL_MS, COMMS_KEY, readScreen, contextLeft, cleanScreen, screenHash, messagesFrom, mergeComms } from "./screens.js";
 import { REVIEWS_KEY, REVIEWS_POLL_MS, fetchReviews, waitingLevel, waitingFor } from "./reviews.js";
 import { INBOX_KEY, INBOX_POLL_MS, fetchNotifications, inboxFrom } from "./inbox.js";
 import { githubUsage } from "./github.js";
@@ -37,9 +39,11 @@ const LABEL_W = 140;
 // always in the tooltip.
 const PLATES = ["name", "callsign", "none"];
 const PLATE_W = { name: LABEL_W, callsign: 92, none: 92 };
-// A ship with a name plate keeps room under it for its mission pips.
+// A ship with a name plate keeps room under it for its mission pips, and its
+// fuel gauge shares their row, to their right. A bare hull keeps 4px under it
+// for the gauge alone.
 const PIPS_H = 14;
-const PLATE_H = { name: 26 + PIPS_H, callsign: 26 + PIPS_H, none: 6 };
+const PLATE_H = { name: 26 + PIPS_H, callsign: 26 + PIPS_H, none: 10 };
 const FLY = { duration: 1800, easing: "ease-in-out" };
 // A departing ship turns toward a random point in space and dwindles into
 // the distance there, off on a new mission. It flies a straight line, so its
@@ -402,9 +406,11 @@ function missionPips(t, pr) {
 
 // `peek` is what its tooltip quotes from the agent, and `onHover` asks for a
 // fresh one.
-function ship(a, spot, t, { selected = false, plate = "name", motion = FLY, turning = null, helpers = [], peek = null, onHover = null, pr = null } = {}) {
+function ship(a, spot, t, { selected = false, plate = "name", motion = FLY, turning = null, helpers = [], peek = null, onHover = null, pr = null, health = null } = {}) {
   const name = label(a);
   const c = colors(t);
+  const context = health?.context ?? null;
+  const stalledFor = a.status === "working" ? health?.stalledFor ?? null : null;
   const hull = h_flex().items_center()
     .when(a.status === "working" && !turning, (el) =>
       el.child(frames(div().text_color(c.status.working), ["  ∙░", " ∙░▒", "∙░▒▓", " ░▒▓", "  ▒▓"], 110)))
@@ -427,6 +433,8 @@ function ship(a, spot, t, { selected = false, plate = "name", motion = FLY, turn
     .tooltip([
       peek ? `${callsign(a)} · ${name}: "${peek}"` : `${callsign(a)} · ${a.space_name} · ${name}`,
       pr ? prLine(pr) : null,
+      context !== null ? `Context: ${context}% left before it auto-compacts` : null,
+      stalledFor !== null ? stallLine(stalledFor) : null,
       "double-click to go there, right-click for more",
     ].filter(Boolean).join(" · "))
     .on_hover((hovered, cx) => {
@@ -452,9 +460,42 @@ function ship(a, spot, t, { selected = false, plate = "name", motion = FLY, turn
         .children(escorts(helpers))
         .when(a.status === "blocked", (el) => el.child(bubble(t, "HELP!", c.status.blocked, "urgent")))
         .when(a.status === "done", (el) => el.child(bubble(t, "DELIVERED!", c.status.done, "ambient")))
+        .when(stalledFor !== null, (el) => el.child(stallLight(t, a.address, stalledFor)))
     )
     .when(plate !== "none", (el) => el.child(nameplate(t, plate === "callsign" ? callsign(a) : name, selected ? c.interactive : c.text, PLATE_W[plate] - 10)))
-    .when(plate !== "none" && Boolean(pr), (el) => el.child(missionPips(t, pr)));
+    .when((plate !== "none" && Boolean(pr)) || lowFuel(context), (el) => el.child(h_flex().items_end()
+      .when(plate !== "none" && Boolean(pr), (row) => row.child(missionPips(t, pr)))
+      .when(lowFuel(context), (row) => row.child(fuelGauge(t, context, plate)))));
+}
+
+// A fuel gauge for context left before auto-compact, shown under 50%: a
+// 16x3 bar, neutral, then amber under 25% and red and pulsing under 10%.
+const FUEL = { w: 16, h: 3, show: 50, amber: 25, red: 10 };
+
+function lowFuel(context) {
+  return context !== null && context < FUEL.show;
+}
+
+function fuelGauge(t, context, plate) {
+  const c = colors(t);
+  const color = context < FUEL.red ? c.status.blocked : context < FUEL.amber ? c.status.working : c.quiet;
+  const fill = div().w(Math.max(1, Math.round((FUEL.w * context) / 100))).h(FUEL.h).bg(color);
+  // Under a name it sits level with the middle of the pips' row; under a
+  // bare hull, close to it.
+  return div().flex_none().w(FUEL.w).h(FUEL.h).bg(c.frame).ml(SPACE.half)
+    .mt(plate === "none" ? 1 : 5).mb(plate === "none" ? 0 : 2)
+    .child(context < FUEL.red ? pulse(fill, "ambient") : fill);
+}
+
+// A dim amber light at the hull's upper right, steady, while a working
+// ship's screen hasn't changed for STALL_MS.
+function stallLine(ms) {
+  return `No visible progress for ${Math.round(ms / 60000)}m · it may be stuck`;
+}
+
+function stallLight(t, address, ms) {
+  return div().id(`stall-${address}`).absolute().top(3).right(3).size(5)
+    .bg(colors(t).status.working).opacity(0.7).tooltip(stallLine(ms));
 }
 
 // A pull request beacon above a station: the PR's state, and a click opens
@@ -870,6 +911,107 @@ function drifters(width, height) {
   });
 }
 
+// Relationships between ships (see links.js): thin dotted lines from hull
+// center to hull center, drawn under everything but the scenery so they
+// never cover a ship, station or name. Their tags are drawn above the ships,
+// so they're always readable. A tag is sized by its length, since the pixel
+// font is 8px a character.
+const LINK_DOT = 2;
+// Formation dots are a little bigger and stronger, so a ticket's chain shows
+// against the starfield.
+const FORMATION_DOT = 3;
+// Where along a collision line its tag may sit, nearest the middle first.
+const TAG_STOPS = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8];
+const COMMS_DOT = 4;
+const COMMS_QUOTE_CHARS = 30;
+// A burst of messages still leaves only a few lines on the map.
+const COMMS_LINES = 3;
+
+function linkDot(p, color, size = LINK_DOT) {
+  return div().absolute().left(p.x - size / 2).top(p.y - size / 2).size(size).bg(color);
+}
+
+function tagWidth(text) {
+  return text.length * 8 + 2 * SPACE.half;
+}
+
+function linkTag(t, id, text, color, spot, tip) {
+  return div().id(id).absolute().left(spot.x).top(spot.y).px(SPACE.half).bg(colors(t).plate).text_color(color)
+    .whitespace_nowrap().tooltip(tip).child(text);
+}
+
+// Ships on one ticket: a faint dotted chain, left to right, and the ticket's
+// tag beside the first ship (above it when there's no room on its left).
+function formationLinks(t, groups, nameOf) {
+  const c = colors(t);
+  return groups.flatMap((g) => {
+    const centers = g.ships.map((s) => hullCenter(s.spot));
+    const dots = centers.slice(1).flatMap((to, i) => dotsBetween(centers[i], to)).map((p) => linkDot(p, c.quiet, FORMATION_DOT));
+    const text = `#${g.key}`;
+    const first = g.ships[0].spot;
+    const left = first.x - tagWidth(text) - SPACE.half;
+    const spot = left >= 0 ? { x: left, y: first.y + 2 } : { x: first.x, y: first.y - NAMEPLATE_H };
+    const tip = `Ticket #${g.key} · ${g.ships.length} ships: ${g.ships.map((s) => nameOf(s.address)).join(", ")}`;
+    return { lines: dots, tags: [linkTag(t, `formation-${g.key}`, text, c.quiet, spot, tip)] };
+  });
+}
+
+// Two ships changing the same files: a red dotted line that pulses slowly,
+// with how many files at its middle.
+function collisionLinks(t, list, drawn, nameOf, taken) {
+  const c = colors(t);
+  return list.flatMap((x) => {
+    const [a, b] = x.ships.map((address) => drawn.get(address));
+    if (!a || !b) return [];
+    const from = hullCenter(a);
+    const to = hullCenter(b);
+    const dots = dotsBetween(from, to).map((p) => pulse(linkDot(p, `${c.status.blocked}b3`), "ambient"));
+    const text = `⚠ ${x.count} ${x.count === 1 ? "file" : "files"}`;
+    const w = tagWidth(text);
+    const at = (k) => ({ x: Math.round(from.x + (to.x - from.x) * k - w / 2), y: Math.round(from.y + (to.y - from.y) * k - 10) });
+    const clear = (spot) => !taken.some((box) => overlaps({ x: spot.x, y: spot.y, w, h: NAMEPLATE_H }, box));
+    const mid = TAG_STOPS.map(at).find(clear) ?? at(0.5);
+    const more = x.count > 5 ? ` and ${x.count - 5} more` : "";
+    const tip = `${nameOf(x.ships[0])} and ${nameOf(x.ships[1])} both changed ${x.files.slice(0, 5).join(", ")}${more}`;
+    return [{ lines: dots, tags: [linkTag(t, `collision-${x.ships.join("-")}`, text, c.status.blocked, mid, tip)] }];
+  });
+}
+
+// Messages between ships: a bright dot flies from sender to receiver, then a
+// faint dotted line stays a while so a glance later still shows who talked.
+// One line per pair, for its newest message, and only the newest few pairs.
+// Held still, there's no dot and the line shows at once.
+function commsLinks(t, list, drawn, nameOf, now) {
+  const c = colors(t);
+  const still = stillness();
+  const lines = new Map();
+  const flying = [];
+  for (const m of list) {
+    const age = now - m.at;
+    const from = drawn.get(m.from);
+    const to = drawn.get(m.to);
+    if (!from || !to || m.from === m.to || age < 0 || age > COMMS_TRAVEL_MS + COMMS_LINGER_MS) continue;
+    if (age < COMMS_TRAVEL_MS && !still) {
+      const p = travelPoint(hullCenter(from), hullCenter(to), age);
+      flying.push(div().absolute().left(p.x - COMMS_DOT / 2).top(p.y - COMMS_DOT / 2).size(COMMS_DOT).bg(c.text));
+    } else {
+      lines.set([m.from, m.to].sort().join("-"), m);
+    }
+  }
+  const quiet = `${c.quiet}80`;
+  const newest = [...lines].sort(([, x], [, y]) => y.at - x.at).slice(0, COMMS_LINES);
+  const lingering = newest.flatMap(([pair, m]) => {
+    const quote = m.text.length > COMMS_QUOTE_CHARS ? `${m.text.slice(0, COMMS_QUOTE_CHARS - 1).trimEnd()}…` : m.text;
+    const tip = `${nameOf(m.from)} → ${nameOf(m.to)}: "${quote}"`;
+    // Each dot sits in a small box that shows the tooltip, so the line is
+    // easy to hover.
+    return dotsBetween(hullCenter(drawn.get(m.from)), hullCenter(drawn.get(m.to))).map((p, i) =>
+      div().id(`comms-${pair}-${i}`).absolute().left(p.x - 4).top(p.y - 4).size(8).tooltip(tip)
+        .child(div().absolute().left(3).top(3).size(LINK_DOT).bg(quiet)));
+  });
+  return { lines: [...lingering, ...flying], tags: [] };
+}
+
 // Red alert: the map's edge pulses slowly for a few seconds when an agent
 // first gets blocked, then settles to a faint red frame until it's cleared.
 const ALERT_PULSE_MS = 6000;
@@ -987,6 +1129,8 @@ export class Scene {
     cx.timer.every(PRS_POLL_MS, (cx) => this.pollBeacons(cx));
     this.pollCargo(cx);
     cx.timer.every(CARGO_POLL_MS, (cx) => this.pollCargo(cx));
+    this.pollCollisions(cx);
+    cx.timer.every(COLLISIONS_POLL_MS, (cx) => this.pollCollisions(cx));
     this.pollDrift(cx);
     this.pollPrs(cx);
     cx.timer.every(PRS_POLL_MS, (cx) => this.pollPrs(cx));
@@ -997,7 +1141,9 @@ export class Scene {
     cx.timer.every(INBOX_POLL_MS, (cx) => this.pollInbox(cx));
     this.pollMainCi(cx);
     cx.timer.every(MAINCI_POLL_MS, (cx) => this.pollMainCi(cx));
-    cx.timer.every(SUBAGENTS_POLL_MS, (cx) => this.pollSubagents(cx));
+    this.screens = new Map();
+    this.comms = { feed: [], seen: new Map() };
+    cx.timer.every(SCREEN_POLL_MS, (cx) => this.pollScreens(cx));
     // Ships always move on through launches, turns and departures, so none
     // waits on a pad while the window is hidden. Only the decoration (demo
     // phases, comets, the alert pulse) waits for the window to be on screen.
@@ -1120,19 +1266,54 @@ export class Scene {
     this.lastSpots = spots;
   }
 
-  // Reads the helper list off each working agent's screen. Shared only when
-  // it changes.
-  pollSubagents(cx) {
-    if (checking() || this.readingHelpers || !visible() || demoOn()) return;
-    this.readingHelpers = true;
+  // One read of each agent's screen per poll feeds helpers, fuel, stalls and
+  // comms. Working agents are read every poll, the rest once a minute.
+  // `this.screens` keeps, per ship, when it was last read, its last context
+  // and its cleaned screen's hash with when that last changed. Each key is
+  // shared only when it changes.
+  pollScreens(cx) {
+    if (checking() || this.readingScreens || !visible() || demoOn()) return;
+    this.readingScreens = true;
     cx.spawn(async () => {
-      const found = {};
-      for (const a of fleetNow().filter((x) => x.status === "working")) {
-        const list = await fetchSubagents(a.address);
-        if (list.length) found[a.address] = list;
+      const now = Date.now();
+      const fleet = fleetNow();
+      const helpers = {};
+      const messages = [];
+      for (const a of fleet) {
+        const working = a.status === "working";
+        const last = this.screens.get(a.address);
+        if (!working && last && now - last.readAt < RESTING_READ_MS) {
+          // Stall timing starts over when it next works.
+          this.screens.set(a.address, { ...last, hash: null });
+          continue;
+        }
+        const text = await readScreen(a.address);
+        if (text === null) continue;
+        if (working) {
+          const list = subagentsFrom(text);
+          if (list.length) helpers[a.address] = list;
+        }
+        const hash = working ? screenHash(cleanScreen(text)) : null;
+        const same = working && last?.hash === hash;
+        this.screens.set(a.address, { readAt: now, context: contextLeft(text), hash, changedAt: same ? last.changedAt : now });
+        // Messages already on screen at the first read may be old.
+        messages.push(...messagesFrom(text, a.address).map((m) => ({ ...m, baseline: !last })));
       }
-      if (JSON.stringify(found) !== JSON.stringify(shared(SUBAGENTS_KEY) ?? {})) setShared(SUBAGENTS_KEY, found);
-      this.readingHelpers = false;
+      const live = new Set(fleet.map((a) => a.address));
+      const health = {};
+      for (const [address, screen] of this.screens) {
+        if (!live.has(address)) {
+          this.screens.delete(address);
+          continue;
+        }
+        const quiet = screen.hash === null ? 0 : now - screen.changedAt;
+        health[address] = { context: screen.context, stalledFor: quiet >= STALL_MS ? Math.floor(quiet / 60000) * 60000 : null };
+      }
+      this.comms.feed = mergeComms(this.comms.feed, this.comms.seen, messages, now);
+      if (JSON.stringify(helpers) !== JSON.stringify(shared(SUBAGENTS_KEY) ?? {})) setShared(SUBAGENTS_KEY, helpers);
+      if (JSON.stringify(health) !== JSON.stringify(shared(SCREENS_KEY) ?? {})) setShared(SCREENS_KEY, health);
+      if (JSON.stringify(this.comms.feed) !== JSON.stringify(shared(COMMS_KEY) ?? [])) setShared(COMMS_KEY, this.comms.feed);
+      this.readingScreens = false;
     });
   }
 
@@ -1149,6 +1330,35 @@ export class Scene {
       }
       if (JSON.stringify(cargo) !== JSON.stringify(shared(CARGO_KEY) ?? {})) setShared(CARGO_KEY, cargo);
       this.loadingCargo = false;
+    });
+  }
+
+  // Which checkout each ship's folder is in, and the files changed in each
+  // checkout with changes: up to three `git` calls per folder. Shared only
+  // when it changes, and the first list is shared even when it's empty, so
+  // TAD-OHW knows it has arrived.
+  pollCollisions(cx) {
+    if (checking() || this.loadingCollisions || !visible() || demoOn()) return;
+    this.loadingCollisions = true;
+    cx.spawn(async () => {
+      const where = new Map(panes().filter((p) => p.terminal).map((p) => [p.pane, p]));
+      const checkouts = new Map();
+      const folders = new Map();
+      for (const a of fleetNow()) {
+        const cwd = where.get(a.pane)?.cwd;
+        if (!cwd) continue;
+        if (!checkouts.has(cwd)) checkouts.set(cwd, await fetchCheckout(cwd));
+        const checkout = checkouts.get(cwd);
+        if (!checkout) continue;
+        if (!folders.has(checkout.top)) {
+          const files = await fetchChangedPaths(checkout);
+          folders.set(checkout.top, files?.length ? { top: checkout.top, repo: await fetchRepoKey(checkout), files, ships: [] } : null);
+        }
+        folders.get(checkout.top)?.ships.push(a.address);
+      }
+      const found = collisionsAmong([...folders.values()].filter(Boolean));
+      if (JSON.stringify(found) !== JSON.stringify(shared(COLLISIONS_KEY))) setShared(COLLISIONS_KEY, found);
+      this.loadingCollisions = false;
     });
   }
 
@@ -1367,6 +1577,7 @@ export class Scene {
     const helpers = helpersNow(fleet);
     const beacons = beaconsNow();
     const cargo = cargoNow();
+    const screens = screensNow();
     const drift = driftNow();
     const prs = prsNow();
     const reviews = reviewsNow();
@@ -1396,6 +1607,34 @@ export class Scene {
     const drawn = new Map(fleet.map((a) => [a.address, this.launching.has(a.address) ? pad(map, a, height) : spots.get(a.address)]));
     this.trackTurns(drawn);
     this.trackHelpers(helpers, fleet, map, height);
+    // Ship names for the links' tooltips, worked out only when asked for.
+    const names = new Map();
+    const nameOf = (address) => {
+      if (!names.has(address)) {
+        const a = fleet.find((x) => x.address === address);
+        names.set(address, a ? label(a) : address);
+      }
+      return names.get(address);
+    };
+    const where = demoOn() ? null : new Map(panes().filter((p) => p.terminal).map((p) => [p.pane, p]));
+    const groups = formations(fleet.filter((a) => drawn.get(a.address)).map((a) => ({
+      address: a.address,
+      key: ticketKey(a.demo ? a.branch : where.get(a.pane)?.branch, a.tab_name) ?? ticketKey(nameOf(a.address)),
+      spot: drawn.get(a.address),
+      x: drawn.get(a.address).x,
+    })));
+    // Collision tags keep off stations and ships.
+    const tagTaken = [
+      ...[...map.stations.values()].map((st) => ({ x: st.x - 20, y: st.y - BEACON_H, w: STATION.w + 40, h: STATION.h + 24 + BEACON_H })),
+      ...fleet.filter((a) => drawn.get(a.address)).map((a) => shipBox(drawn.get(a.address), false)),
+    ];
+    const linkParts = [
+      ...formationLinks(t, groups, nameOf),
+      ...collisionLinks(t, collisionsNow(), drawn, nameOf, tagTaken),
+      commsLinks(t, commsNow(), drawn, nameOf, Date.now()),
+    ];
+    const links = linkParts.flatMap((part) => part.lines);
+    const linkTags = linkParts.flatMap((part) => part.tags);
     const selected = shared(SELECTED);
     const alert = fleet.some((a) => a.status === "blocked");
     if (alert && !this.alertSince) {
@@ -1456,6 +1695,7 @@ export class Scene {
       .when(Boolean(this.comet) && trafficOn() && !stillness(), (el) => el.child(comet(this.comet)))
       .when(Boolean(this.drone) && trafficOn(), (el) => el.child(drone(this.drone)))
       .when(alert, (el) => el.child(alertFrame(t, this.alertSettled)))
+      .children(links)
       .child(hall)
       .when(reviews.length > 0, (el) => el.child(couriers(t, reviews, courierDock(hallSpot))))
       .children(sectors.filter((s) => map.stations.has(s.id)).map((s) => station(s, drawnAt("station", s.id, map.stations.get(s.id)), t, beacons[s.id], cargo[s.id], drift[s.id], this.dragApi, latest.get(s.id)?.status ?? "idle")))
@@ -1467,8 +1707,10 @@ export class Scene {
         plate: plates.get(a.address) ?? "name",
         turning: this.turning.get(a.address)?.sprite ?? null,
         helpers: helpers.filter((h) => h.parent === a.address),
+        health: screens[a.address] ?? null,
       })))
       .children([...this.departing].map(([address, ghost]) => departingShip(address, ghost)))
+      .children(linkTags)
       .children([...this.returning].map(([address, ghost]) => returningEscort(address, ghost)))
       .children([...this.puffs].map(([id, p]) => puff(id, p)))
       .when(redMain.length > 0, (el) => el.child(mainCiBanner(t, redMain, width)));

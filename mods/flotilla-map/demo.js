@@ -34,6 +34,15 @@ const CYCLE = ["working", "working", "done", "idle", "working", "blocked", "work
 // Ships that come and go: present only in some phases.
 const TRANSIENT = new Set(["demo-s3-1", "demo-s4-1"]);
 
+// Branches for a few ships, so formations show: fix login and review pr
+// share ticket 4331, and db upgrade flies with ci cache while it's present.
+const DEMO_BRANCHES = {
+  "demo-s1-0": "fix/4331-login-redirect",
+  "demo-s1-2": "review/4331-login-redirect",
+  "demo-s3-0": "chore/4325-db-upgrade",
+  "demo-s3-1": "chore/4325-ci-cache",
+};
+
 const URGENCY = { blocked: 3, done: 2, working: 1, idle: 0 };
 
 function mostUrgent(statuses) {
@@ -75,6 +84,7 @@ export function demoFleet(now) {
         // A mixed fleet, so every ship class shows.
         ...DEMO_AGENTS[(si + mi) % DEMO_AGENTS.length],
         title: mission,
+        branch: DEMO_BRANCHES[address] ?? null,
         pane_name: null,
         pinned: false,
         focused: false,
@@ -187,6 +197,22 @@ export function demoReviews(now) {
   }).sort((a, b) => a.requestedAt.localeCompare(b.requestedAt));
 }
 
+// One ship burns through its context and compacts back to full, and another
+// sits a little low, so every fuel gauge color shows. Now and then a working
+// ship's screen stops changing, so the stall light shows too.
+const FUEL_CYCLE = [70, 44, 31, 18, 8, 4, 92];
+
+export function demoScreens(now) {
+  const p = phase(now);
+  const screens = {};
+  for (const a of demoFleet(now)) {
+    const context = a.address === "demo-s1-0" ? FUEL_CYCLE[p % FUEL_CYCLE.length] : a.address === "demo-s2-1" ? 22 : null;
+    const stalled = a.status === "working" && (p + a.tab_index + a.space.length) % 5 === 0;
+    screens[a.address] = { context, stalledFor: stalled ? (10 + (p % 4)) * 60000 : null };
+  }
+  return screens;
+}
+
 // One sector falls further behind its default branch each phase, and another
 // would conflict every few phases, so both drift tags show.
 export function demoDrift(now) {
@@ -273,4 +299,34 @@ export function demoMainCi(now) {
       repo: "web-app",
     },
   };
+}
+
+// fix login and billing export change the same files four phases out of
+// every ten, so the collision line and TAD-OHW's two lines both show.
+export function demoCollisions(now) {
+  if (phase(now) % 10 < 6) return [];
+  return [{ ships: ["demo-s1-0", "demo-s1-1"], files: ["lib/web_app/accounts.ex", "lib/web_app_web/router.ex"], count: 2 }];
+}
+
+// A made-up message between two demo ships every 20 seconds, kept 10 minutes
+// and at most 20, oldest first, like the real list.
+const COMMS_EVERY_MS = 20000;
+const COMMS_KEPT = 20;
+const DEMO_MESSAGES = [
+  "Please push the flotilla repo when tests pass",
+  "Login redirect is fixed on my branch, can you rebase?",
+  "Review done: two comments on the export query",
+  "Heads up: I'm changing the accounts schema",
+  "CI cache is warm again, rerun your checks",
+];
+
+export function demoComms(now) {
+  const newest = Math.floor(now / COMMS_EVERY_MS);
+  // Ships that are always there, so a message keeps its sender and receiver.
+  const ships = demoFleet(now).map((a) => a.address).filter((address) => !TRANSIENT.has(address));
+  return Array.from({ length: COMMS_KEPT }, (_, i) => newest - COMMS_KEPT + 1 + i).map((k) => {
+    const from = ships[(k * 3) % ships.length];
+    const to = ships[(k * 3 + 1 + (k % 3)) % ships.length];
+    return { from, to, text: DEMO_MESSAGES[k % DEMO_MESSAGES.length], at: k * COMMS_EVERY_MS };
+  });
 }

@@ -4,6 +4,7 @@ import { theme, run, layout, layoutOptions, shared, setWindowTitle, setBadge, ch
 import { TOUR_DONE, openGuide, openTour } from "./guide.js";
 import { NEW_SECTOR_KEY, clock, command, dayKey, fleetNow, sectorsNow, reviewsNow, inboxNow, openUrl, demoOn, visible } from "./fleet.js";
 import { openDebrief } from "./debrief.js";
+import { openBoard } from "./board.js";
 import { NOTIFICATIONS_URL } from "./inbox.js";
 import { PIXEL, SPACE, colors, statusColor } from "./tokens.js";
 
@@ -192,6 +193,13 @@ export class Hud {
         .child(`@ ${inbox} inbox`)))
       .child(div().flex_1())
       .when(Boolean(active), (el) => el.child(div().max_w(220).truncate().text_color(c.quiet).child(`Sector: ${active.name}`)))
+      .child(
+        div().id("hud-board").px(SPACE.one).border(1).border_color(c.bevel).text_color(c.text)
+          .hover((s) => s.bg(t.hover).border_color(c.interactive))
+          .tooltip("Mission board: every ship in one table, what needs you first")
+          .on_mouse_down("left", keepPress)
+          .on_click(() => openBoard())
+          .child("Board"))
       .child(
         div().id("hud-map").px(SPACE.one).border(1).border_color(c.bevel).text_color(c.text)
           .hover((s) => s.bg(t.hover).border_color(c.interactive))

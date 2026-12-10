@@ -1,6 +1,7 @@
 import { exec } from "herdr";
 import { FEEDBACK_KEPT, checkFailed, feedbackFrom, myLogin } from "./beacons.js";
 import { gh } from "./github.js";
+import { PR_STAGE, PR_TROUBLE } from "./prwords.js";
 
 // Each ship's pull request: the PR for the branch its agent's pane is on.
 // The scene asks GitHub once per folder and branch the ships are on, and
@@ -105,14 +106,12 @@ export async function fetchPr(cwd, branch) {
   return pr;
 }
 
-const STAGE_WORDS = { 1: "draft", 2: "in review", 3: "approved", 4: "mergeable" };
-const TROUBLE_WORDS = { conflicts: "has merge conflicts", changes: "changes requested", checks: "checks failing" };
 
 // The PR line in a ship's tooltip.
 export function prLine(pr) {
   if (pr.merged) return `PR #${pr.number} merged`;
   const queued = pr.queued ? `, queued to merge (${pr.queued.by}${pr.queued.position ? ` position ${pr.queued.position}` : ""})` : "";
-  return `PR #${pr.number} ${STAGE_WORDS[pr.step]}${pr.trouble ? `, ${TROUBLE_WORDS[pr.trouble]}` : ""}${queued}`;
+  return `PR #${pr.number} ${PR_STAGE[pr.step]}${pr.trouble ? `, ${PR_TROUBLE[pr.trouble]}` : ""}${queued}`;
 }
 
 // What TAD-OHW says when a ship's PR moves: out of draft, approved, ready,

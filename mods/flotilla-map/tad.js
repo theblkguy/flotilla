@@ -1,13 +1,16 @@
 import { div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle, InputState, Input } from "gpui-base";
 import { theme, hc, exec, run, settings, shared, setShared, layoutOptions, checking, playSound, window as appWindow } from "herdr";
-import { SELECTED, REPORT, WORDS, Log, dayKey, debriefKey, emptyDay, callsign, label, missionName, selectedShip, starfield, clock, elapsed, fleetNow, sectorsNow, helpersNow, beaconsNow, cargoNow, prsNow, reviewsNow, inboxNow, mainCiNow, command, openUrl, demoOn, visible } from "./fleet.js";
+import { SELECTED, REPORT, WORDS, Log, dayKey, debriefKey, emptyDay, callsign, label, missionName, selectedShip, starfield, clock, elapsed, fleetNow, sectorsNow, helpersNow, beaconsNow, cargoNow, prsNow, reviewsNow, inboxNow, mainCiNow, commsNow, collisionsNow, command, openUrl, demoOn, visible, screensNow } from "./fleet.js";
 import { REVIEWS_KEY } from "./reviews.js";
 import { INBOX_KEY } from "./inbox.js";
 import { MAINCI_KEY } from "./mainci.js";
+import { COLLISIONS_KEY } from "./links.js";
+import { COMMS_KEY, SCREENS_KEY } from "./screens.js";
 import { DEMO_TRANSMISSION, DEMO_PROMPT } from "./demo.js";
 import { PIXEL, MOTION, SPACE, colors, pulse, loop, stillness } from "./tokens.js";
 import { framed, button } from "./ui.js";
+import { attentionQueue } from "./attention.js";
 
 const LOG_SIZE = 8;
 // His 34x46 sprite at 3x, in a frame with room to bob.
@@ -199,7 +202,7 @@ function duration(minutes) {
 // Deliveries and alerts are an agent's; CI failures are a sector's beacon.
 function briefing(events, fleet, awayMs) {
   const delivered = events.filter((e) => e.kind === "done" && e.address).length;
-  const alerts = events.filter((e) => e.kind === "blocked" && e.address).length;
+  const alerts = events.filter((e) => e.kind === "blocked" && e.address && !e.collision).length;
   const ciFailed = events.filter((e) => e.kind === "blocked" && !e.address).length;
   const waiting = fleet.filter((a) => a.status === "blocked").length;
   const parts = [
@@ -482,7 +485,8 @@ export class Tad {
   }
 
   // The selected ship, beside TAD-OHW in his frame: who he's reporting on, with
-  // Go (to its tab) and Next (select and report on the next ship).
+  // Go (to its tab) and Next, which goes to the next thing that needs you
+  // (see attention.js), or looks at the next ship when nothing does.
   shipCard(t, fleet) {
     const c = colors(t);
     const a = selectedShip(fleet);
@@ -504,11 +508,41 @@ export class Tad {
       .child(div().flex_1())
       .child(h_flex().gap(SPACE.half)
         .child(button(t, "ship-go", "Go", () => command("agent.focus", { terminal: a.address })))
-        .child(button(t, "ship-next", "Next »", () => {
-          const next = fleet[(fleet.findIndex((x) => x.address === a.address) + 1) % fleet.length];
-          setShared(SELECTED, next.address);
-          requestReport(next.address);
-        })));
+        .child(this.nextButton(t, fleet, a)));
+  }
+
+  // Next walks the whole queue: each click goes to the item after the one it
+  // last visited, wrapping to the top. If that item has left the queue
+  // (dealt with), it carries on from the same place rather than the top.
+  nextButton(t, fleet, a) {
+    const c = colors(t);
+    const queue = attentionQueue({ fleet, prs: prsNow(), beacons: beaconsNow(), reviews: reviewsNow(), name: label });
+    const visit = (address) => {
+      setShared(SELECTED, address);
+      requestReport(address);
+    };
+    if (!queue.length) {
+      return button(t, "ship-next", "All clear", () => visit(fleet[(fleet.findIndex((x) => x.address === a.address) + 1) % fleet.length].address))
+        .text_color(c.quiet)
+        .tooltip("Nothing needs you. Click to look at the next ship");
+    }
+    const keyOf = (x) => x.go.terminal ?? x.go.url;
+    const last = queue.findIndex((x) => keyOf(x) === this.queueKey);
+    const index = (last >= 0 ? last + 1 : this.queueIndex ?? 0) % queue.length;
+    const item = queue[index];
+    const tint = { blocked: c.status.blocked, done: c.status.done }[item.kind] ?? c.text;
+    return button(t, "ship-next", `Next (${queue.length}) »`, () => {
+      this.queueKey = keyOf(item);
+      this.queueIndex = index;
+      if (item.go.url) {
+        openUrl(item.go.url);
+        return;
+      }
+      command("agent.focus", { terminal: item.go.terminal });
+      visit(item.go.terminal);
+    })
+      .text_color(tint)
+      .tooltip(`${index + 1} of ${queue.length} · Next: ${item.title} · ${item.detail}`);
   }
 
   fold() {
@@ -559,11 +593,17 @@ export class Tad {
     const reviews = demoOn() || shared(REVIEWS_KEY) != null ? reviewsNow() : null;
     const inbox = demoOn() || shared(INBOX_KEY) != null ? inboxNow() : null;
     const mainCi = demoOn() || shared(MAINCI_KEY) != null ? mainCiNow() : null;
+    const collisions = demoOn() || shared(COLLISIONS_KEY) != null ? collisionsNow() : null;
+    const comms = demoOn() || shared(COMMS_KEY) != null ? commsNow() : null;
+    const screens = demoOn() || shared(SCREENS_KEY) != null ? screensNow() : null;
     const events = [
       ...this.log.track(fleet, helpersNow(fleet), beaconsNow(), cargoNow(), prsNow()),
       ...this.log.trackReviews(reviews),
       ...this.log.trackInbox(inbox),
       ...this.log.trackMainCi(mainCi),
+      ...this.log.trackCollisions(collisions),
+      ...this.log.trackComms(comms),
+      ...this.log.trackScreens(screens, fleet),
     ];
     // Any news wakes him.
     if (events.length) {
@@ -583,7 +623,7 @@ export class Tad {
     }
     // A new red alert opens its card over anything but another alert's card,
     // so it never pushes aside a question you're in the middle of answering.
-    const alert = events.find((e) => e.kind === "blocked" && e.address);
+    const alert = events.find((e) => e.kind === "blocked" && e.address && !e.collision);
     if (alert && !this.report?.blocked) this.toReport = alert.address;
     const face = mood(fleet);
     this.face = face;

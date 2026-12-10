@@ -47,6 +47,13 @@ function beaconSample(t, kind) {
     .child(div().size(SPACE.one).bg(color)).child(BEACON_WORDS[kind]);
 }
 
+// A few dots of a link line, with a tag or a bright dot on it, as drawn
+// between ships on the map.
+function linkSample(color, middle) {
+  const dots = (n) => [...Array(n)].map(() => div().size(2).flex_none().bg(color));
+  return h_flex().gap(SPACE.half).items_center().children(dots(2)).child(middle).children(dots(2));
+}
+
 // The field guide: what everything on the map means, and how to drive it.
 export class Guide {
   constructor(_cx, props) {
@@ -68,6 +75,8 @@ export class Guide {
       ["Click L1LY", "go to the delivery that has waited longest"],
       ["Click a station's crates", "open Changes on that sector"],
       ["Drag a station or L1LY", "move it; right-click the map to reset the layout"],
+      ["Board", "open the mission board: every ship in one table, the ones that need you first"],
+      ["Next (3) »", "on TAD-OHW's card: go to the next thing that needs you; All clear when nothing does"],
       ["Hide map", "give the terminal the whole height"],
       ["Missions today", "open the day's mission debrief"],
     ];
@@ -96,6 +105,10 @@ export class Guide {
             "Claude Code flies a Dart, Codex a Lance and other agents a Skiff. Hover a ship for its callsign and a few words on what it's doing. On a crowded map, ships show their callsign, or only their hull, to make room."),
           entry(t, h_flex().gap(3).children(["#5ff2e8", "#5ff2e8", null, null].map((fill) => fill ? div().size(6).bg(fill) : div().size(6).border(1).border_color(c.faint))), "Mission pips",
             "How far the ship's pull request has come: draft, in review, approved, mergeable. Red means something holds it up (conflicts, changes requested, failing checks), with a pulsing pip where it's stuck. All green with the last one pulsing means it's queued to merge. Violet means merged. TAD-OHW announces each step, and new comments. No pips: its branch has no PR."),
+          entry(t, div().w(16).h(3).bg(c.frame).child(div().w(3).h(3).bg(c.status.working)), "Fuel gauge",
+            "A small bar to the right of the pips when the agent has under half its context left before it auto-compacts. Amber under 25%, red and pulsing under 10%. Hover the ship for the exact number. TAD-OHW mentions it once under 10%."),
+          entry(t, h_flex().items_start().child(sprite("ship-flight", 58, 22)).child(div().size(5).bg(c.status.working).opacity(0.7).ml(-8).mt(1)), "Stall light",
+            "A dim amber light at a working ship's nose when its screen hasn't changed for 10 minutes, apart from timers and token counts. It may be stuck, or in a long quiet step. It goes out as soon as the screen changes. TAD-OHW mentions it once."),
         ]))
         .child(section(t, "THE MAP", [
           entry(t, sprite("station-working", 57, 45), "Stations are sectors", "Each Herdr space is a sector. Its tabs are missions. The antenna light shows its latest chat's status, in the same colors as TAD-OHW's mic, and pulses red when that chat needs you. Drag a station to move it."),
@@ -106,6 +119,12 @@ export class Guide {
             "Pull request beacons", "Above a station: in review, checks running, CI failed, conflicts, changes requested or ready. The ones that need you pulse. TAD-OHW logs each change and every new comment or review, and who it's from. Click a failed one to see which checks failed, or any other to open the PR."),
           entry(t, v_flex().gap(1).child(sprite("crate", 18, 14)).child(sprite("crate", 18, 14)), "Cargo",
             "Crates beside a station are its folder's uncommitted changes, one per five files. Click them to see the diff. Commit and TAD-OHW logs the cargo as secured. A tag under a station's name means its branch needs a rebase: CONFLICTS when merging the default branch would conflict, or BEHIND when it trails by 10 or more commits as of your last fetch."),
+          entry(t, linkSample(c.quiet, div().px(SPACE.half).bg(c.plate).text_color(c.quiet).child("#4331")), "Formations",
+            "Ships working on the same ticket are joined by a faint dotted line, with the ticket number beside the first. The number comes from each ship's branch, else its tab name. Hover the number to see who's in it."),
+          entry(t, linkSample(c.status.blocked, div().px(SPACE.half).bg(c.plate).text_color(c.status.blocked).child("⚠ 2 files")), "Collision course",
+            "A red dotted line joins two agents with uncommitted changes to the same files, in two checkouts of one repo, like a main checkout and its worktree. Hover the tag for the files. TAD-OHW logs when it starts and ends. Agents sharing one folder can't be told apart, so they're never flagged."),
+          entry(t, linkSample(c.faint, div().size(4).flex_none().bg(c.text)), "Comms",
+            "When one agent messages another with hc send, a bright dot flies from sender to receiver, then a faint line stays for about 20 seconds. Hover it to read the message. TAD-OHW logs each one."),
           entry(t, div().px(SPACE.half).bg(c.plate).border(1).border_color(c.status.blocked).text_color(c.status.blocked).child("⚠ main is red"), "Red main branch",
             "A banner across the top of the map when CI fails on a repo's default branch, with the workflows that failed. Click it to open the failed run. TAD-OHW logs when it turns red and when it's green again."),
         ]))
@@ -154,7 +173,7 @@ const STEPS = [
   {
     title: "Reading a ship",
     art: [["ship-flight", 58, 22], ["ship-alert", 58, 22], ["ship-delivered", 58, 22], ["ship-docked", 58, 22]],
-    text: "In flight means working. Red alert means it needs you. Delivered means it finished while you were away. Docked means idle. The pips under a ship show how far its pull request has come. Hover a ship for a few words on what it's doing.",
+    text: "In flight means working. Red alert means it needs you. Delivered means it finished while you were away. Docked means idle. The pips under a ship show how far its pull request has come; a small bar beside them means it is running low on context, and an amber light at its nose means its screen hasn't changed in 10 minutes. Hover a ship for a few words on what it's doing.",
   },
   {
     title: "L1LY",
@@ -169,12 +188,12 @@ const STEPS = [
   {
     title: "Getting around",
     art: [["ship-docked", 58, 22]],
-    text: "Click a ship to select it. Double-click to go to its tab. Right-click a ship, a station or the map for more: rename, start a mission, or start a sector in a folder you choose.",
+    text: "Click a ship to select it. Double-click to go to its tab. Right-click a ship, a station or the map for more: rename, start a mission, or start a sector in a folder you choose. Board lists every ship; TAD-OHW's Next goes to what needs you.",
   },
   {
     title: "Beacons, cargo and helpers",
     art: [["crate", 18, 14], ["escort-working", 20, 12], ["escort-agent", 20, 12]],
-    text: "A beacon over a station shows its pull request. Crates are uncommitted changes; click them to see the diff. Escorts and violet drones around a ship are its helpers. A red banner across the top means CI failed on a main branch.",
+    text: "A beacon over a station shows its pull request. Crates are uncommitted changes; click them to see the diff. Escorts and violet drones around a ship are its helpers. A red banner across the top means CI failed on a main branch. Dotted lines join ships on one ticket; a red one means two agents changed the same files.",
   },
   {
     title: "Make it yours",
