@@ -1,7 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, openOverlay, closeOverlay, pickFolder, shared, setShared } from "herdr";
-import { PINS_KEY, command, sectorsNow, roman } from "./fleet.js";
+import { theme, openOverlay, closeOverlay, shared, setShared } from "herdr";
+import { NEW_SECTOR_KEY, PINS_KEY, command, sectorsNow, roman } from "./fleet.js";
 import { PIXEL, SPACE, colors, statusColor } from "./tokens.js";
 
 // One menu row is 16px text plus its padding. The sector list shows up to
@@ -86,10 +86,8 @@ export class SectorMenu {
         })))
       .when(!this.space, (el) => el.child(this.sectorList(t)).child(div().my(SPACE.half).h(1).bg(c.frame)))
       .child(this.item(t, "menu-new-sector-in-folder", "New sector in folder…", () => {
+        setShared(NEW_SECTOR_KEY, { at: Date.now() });
         closeOverlay(this.overlay);
-        pickFolder({ prompt: "Choose the new sector's folder" }).then((folder) => {
-          if (folder) command("space.new", { folder });
-        });
       }))
       // Only once something has been dragged: puts every station and L1LY
       // back on the automatic layout.

@@ -1,8 +1,8 @@
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { theme, run, layout, layoutOptions, shared, setWindowTitle, setBadge, checking } from "herdr";
+import { theme, run, layout, layoutOptions, shared, setWindowTitle, setBadge, checking, pickFolder } from "herdr";
 import { TOUR_DONE, openGuide, openTour } from "./guide.js";
-import { clock, dayKey, fleetNow, sectorsNow, demoOn, visible } from "./fleet.js";
+import { NEW_SECTOR_KEY, clock, command, dayKey, fleetNow, sectorsNow, demoOn, visible } from "./fleet.js";
 import { openDebrief } from "./debrief.js";
 import { PIXEL, SPACE, colors, statusColor } from "./tokens.js";
 
@@ -67,6 +67,18 @@ export class Hud {
       if (this.tourChecked || checking() || !visible()) return;
       this.tourChecked = true;
       if (shared(TOUR_DONE) !== true) openTour();
+    });
+    // New sector requests from the sector menu: the HUD opens the folder
+    // picker and starts the sector in the folder you choose.
+    this.sectorAsked = shared(NEW_SECTOR_KEY)?.at ?? 0;
+    cx.timer.every(250, (cx) => {
+      const request = shared(NEW_SECTOR_KEY);
+      if (!request || request.at === this.sectorAsked) return;
+      this.sectorAsked = request.at;
+      cx.spawn(async () => {
+        const folder = await pickFolder({ prompt: "Choose the new sector's folder" }).catch(() => null);
+        if (folder) command("space.new", { folder });
+      });
     });
     // The clock only changes once a minute, and only matters on screen.
     cx.timer.every(30000, (cx) => {

@@ -91,6 +91,11 @@ export function emptyDay(day) {
 // and the map's menu can reset it.
 export const PINS_KEY = "flotilla.map-pins";
 
+// A request for a new sector in a folder you choose: { at }. The sector
+// menu is a popup, and a popup closes as soon as the system's folder picker
+// takes focus, so the HUD, which is always on screen, opens the picker.
+export const NEW_SECTOR_KEY = "flotilla.new-sector";
+
 export const SELECTED = "flotilla.selected";
 // A request for TAD-OHW to report on a ship: { address, at }. Set by clicking
 // TAD-OHW or a ship on the map; TAD-OHW's panel answers it.
