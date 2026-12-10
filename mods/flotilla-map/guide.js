@@ -64,6 +64,9 @@ export class Guide {
       ["Right-click a sector or station", "start a mission there, or close the sector"],
       ["Right-click the map or list", "switch sectors, or start one in a folder you choose"],
       ["« and »", "fold or open the sector list and TAD-OHW"],
+      ["Hover a ship", "see its agent's latest line"],
+      ["Click L1LY", "go to the delivery that has waited longest"],
+      ["Click a station's crates", "open Changes on that sector"],
       ["Drag a station or L1LY", "move it; right-click the map to reset the layout"],
       ["Hide map", "give the terminal the whole height"],
       ["Missions today", "open the day's mission debrief"],
@@ -86,7 +89,9 @@ export class Guide {
           entry(t, sprite("ship-alert", 58, 22), "Red alert", "The agent needs your input. It shows HELP! and TAD-OHW sounds the klaxon."),
           entry(t, sprite("ship-delivered", 58, 22), "Delivered", "It finished while you weren't looking and parks at L1LY."),
           entry(t, sprite("ship-docked", 58, 22), "Docked", "Idle, waiting beside its sector's station."),
-          entry(t, sprite("escort-working", 20, 12), "Escort probes", "An agent's helpers (sub-agents, dev servers, test runs) orbit its ship."),
+          entry(t, sprite("escort-working", 20, 12), "Escort probes", "Helper terminals an agent started (dev servers, test runs, agents in their own tab) orbit its ship."),
+          entry(t, sprite("escort-agent", 20, 12), "Sub-agent drones",
+            "A helper an agent runs inside its own session, like Claude Code's background agents. Hover one to see what it's doing."),
           entry(t, h_flex().gap(SPACE.half).child(sprite("ship-lance-docked", 29, 11)).child(sprite("ship-skiff-docked", 29, 11)), "Ship classes",
             "Claude Code flies a Dart, Codex a Lance and other agents a Skiff. Hover a ship for its callsign."),
         ]))
@@ -100,7 +105,7 @@ export class Guide {
         ]))
         .child(section(t, "TAD-OHW", [
           entry(t, sprite("tad-calm", 51, 69), "Your ship's computer",
-            "He logs fleet news, speaks alerts and deliveries, briefs you on what happened while you were away, and lets you answer a ship on red alert right from his panel. Click his portrait for the selected ship's latest messages and flight log."),
+            "He logs fleet news, speaks alerts and deliveries, briefs you on what happened while you were away, and lets you answer a ship on red alert right from his panel. He blinks and glances around while he waits, and dozes off after ten quiet minutes until the next news. Click his portrait for the selected ship's latest messages and flight log."),
         ]))
         .child(section(t, "CONTROLS", controls.map(([what, does]) =>
           h_flex().gap(SPACE.two)

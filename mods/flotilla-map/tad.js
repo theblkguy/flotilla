@@ -3,7 +3,7 @@ import { h_flex, v_flex, ScrollHandle, InputState, Input } from "gpui-base";
 import { theme, hc, exec, run, settings, shared, setShared, layoutOptions, checking, playSound, window as appWindow } from "herdr";
 import { SELECTED, REPORT, WORDS, Log, dayKey, debriefKey, emptyDay, callsign, label, missionName, selectedShip, starfield, clock, elapsed, fleetNow, sectorsNow, helpersNow, beaconsNow, cargoNow, command, openUrl, demoOn, visible } from "./fleet.js";
 import { DEMO_TRANSMISSION, DEMO_PROMPT } from "./demo.js";
-import { PIXEL, MOTION, SPACE, colors, pulse, loop } from "./tokens.js";
+import { PIXEL, MOTION, SPACE, colors, pulse, loop, stillness } from "./tokens.js";
 import { framed, button } from "./ui.js";
 
 const LOG_SIZE = 8;
@@ -45,6 +45,20 @@ const BRIEFING_ITEMS = 5;
 // A spoken recap is the first sentence or two of the agent's latest recap or
 // message, kept short enough to listen to.
 const RECAP_SPOKEN_CHARS = 180;
+// While idle he blinks now and then and, when calm, glances to one side.
+// After ten minutes calm with nothing new in his log he dozes off until the
+// next event. Each mood's idle frames are the sprites drawn for it.
+const IDLE_FRAMES = { calm: ["blink", "left", "right", "sleep"], busy: ["blink"], alert: ["blink"] };
+const IDLE_TICK_MS = 120;
+const BLINK_MS = 150;
+const BLINK_GAP_MS = [3000, 7000];
+const GLANCE_MS = [1500, 2500];
+const GLANCE_GAP_MS = [15000, 35000];
+const DOZE_MS = 10 * 60000;
+
+function between([min, max]) {
+  return min + Math.random() * (max - min);
+}
 
 // TAD-OHW is pleased while deliveries wait at the hall, until you review them.
 function mood(fleet) {
@@ -76,7 +90,7 @@ function isChrome(line) {
 // over several indented lines, so lines are joined back into whole messages:
 // one starts at a reply or recap marker (⏺ ● • ※) or after a blank line.
 // Tool summaries ("Ran 1 shell command") aren't messages and are dropped.
-function transmission(text) {
+export function transmission(text) {
   const messages = [];
   let current = null;
   const close = () => {
@@ -213,6 +227,26 @@ export class Tad {
     // Requests are made by other copies (a ship clicked on the map), so the
     // panel checks for a new one rather than being called directly.
     this.answered = shared(REPORT)?.at ?? 0;
+    // His idle frame ("blink", "left", "right", "sleep" or null), picked by a
+    // timer since it's random. Render keeps it only if his mood has it.
+    this.face = "calm";
+    this.frame = null;
+    this.blinkAt = Date.now() + between(BLINK_GAP_MS);
+    this.blinkUntil = 0;
+    this.glance = null;
+    this.glanceAt = Date.now() + between(GLANCE_GAP_MS);
+    this.glanceUntil = 0;
+    cx.timer.every(IDLE_TICK_MS, (cx) => {
+      // While the window is hidden he shows his plain mood sprite.
+      if (!visible()) {
+        this.frame = null;
+        return;
+      }
+      const frame = this.idleFrame(Date.now());
+      if (frame === this.frame) return;
+      this.frame = frame;
+      cx.notify();
+    });
     cx.timer.every(400, (cx) => {
       // Sounds and speech play even while the window is hidden: that's when
       // they help most.
@@ -268,6 +302,33 @@ export class Tad {
     this.toRecap = null;
     this.briefing = null;
     this.awaySince = null;
+    this.lastEventAt = Date.now();
+  }
+
+  // Moves his blink and glance schedule on and returns the frame to show now.
+  idleFrame(now) {
+    if (stillness()) return null;
+    const calm = this.face === "calm";
+    if (calm && now - this.lastEventAt >= DOZE_MS) return "sleep";
+    if (now >= this.blinkAt) {
+      this.blinkUntil = now + BLINK_MS;
+      this.blinkAt = now + between(BLINK_GAP_MS);
+    }
+    if (calm && now >= this.glanceAt) {
+      this.glance = Math.random() < 0.5 ? "left" : "right";
+      this.glanceUntil = now + between(GLANCE_MS);
+      this.glanceAt = this.glanceUntil + between(GLANCE_GAP_MS);
+    }
+    if (this.face !== "happy" && now < this.blinkUntil) return "blink";
+    if (calm && now < this.glanceUntil) return this.glance;
+    return null;
+  }
+
+  // His sprite for a mood and the current idle frame, or the plain mood
+  // sprite when motion is reduced.
+  sprite(face) {
+    const still = stillness() || !IDLE_FRAMES[face]?.includes(this.frame);
+    return `mods/flotilla-map/tad-${still ? face : `${face}-${this.frame}`}.svg`;
   }
 
   // Notes when the window goes away and, if it was gone long enough, builds a
@@ -370,6 +431,8 @@ export class Tad {
   // its number in the agent's terminal.
   answer(option, cx) {
     const { address, name, demo } = this.report;
+    // Talking to an agent through his panel is activity too: it wakes him.
+    this.lastEventAt = Date.now();
     this.report = { ...this.report, prompt: null, blocked: false };
     if (demo) {
       this.log.note("working", `[Demo: answered ${name}: ${option.label}.]`, address);
@@ -391,6 +454,7 @@ export class Tad {
     const text = this.reply.value().trim();
     if (!text || !this.report) return;
     const { address, name, demo } = this.report;
+    this.lastEventAt = Date.now();
     this.reply.set_value("");
     const quoted = text.length > 60 ? `${text.slice(0, 59)}…` : text;
     if (demo) {
@@ -470,7 +534,7 @@ export class Tad {
       .child(div().id("tad-open").text_color(c.faint).hover((s) => s.text_color(c.interactive))
         .tooltip("Open TAD-OHW").on_click(() => this.unfold()).child("«"))
       .child(div().id("tad-face").tooltip(`TAD-OHW: ${MOODS[face].toLowerCase()}`).on_click(() => this.unfold())
-        .child(image(`mods/flotilla-map/tad-${face}.svg`).w(SMALL_SPRITE.w).h(SMALL_SPRITE.h)))
+        .child(image(this.sprite(face)).w(SMALL_SPRITE.w).h(SMALL_SPRITE.h)))
       .child(face === "alert" ? pulse(light, "urgent") : face === "happy" ? pulse(light, "ambient") : light)
       .when(unread > 0, (el) => el.child(div().text_color(c.text).tooltip(`${unread} new ${unread === 1 ? "update" : "updates"}`).child(`${unread}`)));
   }
@@ -481,6 +545,11 @@ export class Tad {
     if (demoOn() !== this.demo) this.startLog();
     const fleet = fleetNow();
     const events = this.log.track(fleet, helpersNow(fleet), beaconsNow(), cargoNow());
+    // Any news wakes him.
+    if (events.length) {
+      this.lastEventAt = Date.now();
+      if (this.frame === "sleep") this.frame = null;
+    }
     if (this.log.dayChanged) {
       this.log.dayChanged = false;
       setShared(debriefKey(), { ...this.log.day, sectors: { ...this.log.day.sectors } });
@@ -497,6 +566,8 @@ export class Tad {
     const alert = events.find((e) => e.kind === "blocked" && e.address);
     if (alert && !this.report?.blocked) this.toReport = alert.address;
     const face = mood(fleet);
+    this.face = face;
+    const sprite = this.sprite(face);
     const tint = { alert: c.status.blocked, happy: c.status.done, busy: c.status.working, calm: c.quiet }[face];
     const kindColor = { done: c.status.done, blocked: c.status.blocked, working: c.status.working };
     const moodWord = div().text_color(tint).child(MOODS[face]);
@@ -524,8 +595,13 @@ export class Tad {
       })
       .children(starfield(PORTRAIT_W, FRAME_H, c.faint, 40))
       .child(h_flex().absolute().left(0).top(0).size_full().items_center().justify_center()
-        .child(loop(image(`mods/flotilla-map/tad-${face}.svg`).w(SPRITE.w).h(SPRITE.h),
-          "top", { from: 0, to: face === "alert" ? -6 : -3, period: face === "alert" ? MOTION.urgent : MOTION.ambient })));
+        .child(loop(image(sprite).w(SPRITE.w).h(SPRITE.h),
+          "top", { from: 0, to: face === "alert" ? -6 : -3, period: face === "alert" ? MOTION.urgent : MOTION.ambient })))
+      // Dozing: a slow "z z" drifts up by his head.
+      .when(sprite.endsWith("-sleep.svg"), (el) => el.child(
+        loop(loop(div().absolute().right(SPACE.half).text_color(c.faint).child("z z"),
+          "top", { from: 18, to: 4, period: MOTION.ambient * 2 }),
+        "opacity", { from: 0.2, to: 0.8, period: MOTION.ambient * 2 })));
 
     const ci = this.report?.ci;
     const ciBody = ci && [

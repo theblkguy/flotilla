@@ -1,10 +1,12 @@
 import { div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, settings, shared, setShared, openOverlay, checking } from "herdr";
+import { theme, settings, shared, setShared, openOverlay, checking, hc } from "herdr";
 import { PINS_KEY, SELECTED, REPORT, label, shipSprite, shipClass, departSprite, callsign, starfield, fleetNow, sectorsNow, helpersNow, beaconsNow, cargoNow, command, openUrl, visible, demoOn } from "./fleet.js";
 import { BEACONS_KEY, BEACON_WORDS, POLL_MS, fetchBeacon } from "./beacons.js";
 import { CARGO_KEY, CARGO_POLL_MS, crates, fetchCargo } from "./cargo.js";
-import { phase, PHASE_KEY } from "./demo.js";
+import { SUBAGENTS_KEY, SUBAGENTS_POLL_MS, fetchSubagents } from "./subagents.js";
+import { phase, PHASE_KEY, DEMO_TRANSMISSION } from "./demo.js";
+import { transmission } from "./tad.js";
 import { openSectorMenu } from "./sector-menu.js";
 import { PIXEL, MOTION, SPACE, colors, pulse, scenery, trafficOn, stillness, loop, frames } from "./tokens.js";
 
@@ -251,7 +253,10 @@ const ESCORT = { w: 20, h: 12 };
 const ESCORT_POSE = { working: "working", blocked: "blocked", done: "done" };
 const MAX_ESCORTS = 4;
 
+// A helper running inside its agent's session flies as a drone with violet
+// lights; a helper terminal flies as an escort lit by its status.
 function escortSprite(h) {
+  if (h.kind === "agent") return "mods/flotilla-map/escort-agent.svg";
   return `mods/flotilla-map/escort-${ESCORT_POSE[h.status] ?? "idle"}.svg`;
 }
 
@@ -263,7 +268,7 @@ function escorts(helpers) {
       .absolute()
       .left(-ESCORT.w / 2 + i * (ESCORT.w + 2))
       .top(-ESCORT.h - 4)
-      .tooltip(`Helper: ${h.name || h.address}`)
+      .tooltip(h.kind === "agent" ? `Sub-agent: ${h.name}` : `Helper: ${h.name || h.address}`)
       .child(image(escortSprite(h)).w(ESCORT.w).h(ESCORT.h));
     const path = escortPath(h.address, i);
     return loop(loop(escort, "left", path.across), "top", path.updown);
@@ -319,9 +324,27 @@ function returningEscort(address, ghost) {
     .child(image(ghost.sprite).w(ESCORT.w).h(ESCORT.h));
 }
 
+// What a ship's tooltip quotes from its agent: the first sentence of the
+// latest message, cut to fit.
+// A few words, not a sentence: filler openings go ("I'll", "Now,"), it stops
+// at the first clause break, and it's cut on a word boundary.
+const PEEK_CHARS = 40;
+const PEEK_FRESH_MS = 15000;
+const PEEK_FILLER = /^(?:(?:ok(?:ay)?|so|now|alright|great|done|next|first|right)[,.!:]?\s+|i(?:['’]ll| will|['’]m| am|['’]ve| have)\s+(?:now\s+)?)+/i;
+
+function peekLine(text) {
+  const sentence = (text.match(/^[^.!?]*[.!?]?/) ?? [text])[0].replace(/[.!?]$/, "").trim();
+  const trimmed = sentence.replace(PEEK_FILLER, "");
+  const clause = trimmed.split(/[,;:(\u2014]|\s(?:and|so|but|because|which|then)\s/)[0].trim() || trimmed;
+  const short = clause.length > PEEK_CHARS ? `${clause.slice(0, PEEK_CHARS).replace(/\s+\S*$/, "")}…` : clause;
+  return short.charAt(0).toUpperCase() + short.slice(1);
+}
+
 // `turning` is the heading sprite while the ship flies between spots; it
 // levels out to its status pose on arrival.
-function ship(a, spot, t, { selected = false, plate = "name", motion = FLY, turning = null, helpers = [] } = {}) {
+// `peek` is what its tooltip quotes from the agent, and `onHover` asks for a
+// fresh one.
+function ship(a, spot, t, { selected = false, plate = "name", motion = FLY, turning = null, helpers = [], peek = null, onHover = null } = {}) {
   const name = label(a);
   const c = colors(t);
   const hull = h_flex().items_center()
@@ -343,7 +366,12 @@ function ship(a, spot, t, { selected = false, plate = "name", motion = FLY, turn
     .opacity(1)
     .transition("opacity", DEPART_SHRINK)
     .items_start()
-    .tooltip(`${callsign(a)} · ${a.space_name} · ${name} · double-click to go there, right-click for more`)
+    .tooltip(peek
+      ? `${callsign(a)} · ${name}: "${peek}" · double-click to go there, right-click for more`
+      : `${callsign(a)} · ${a.space_name} · ${name} · double-click to go there, right-click for more`)
+    .on_hover((hovered, cx) => {
+      if (hovered && onHover) onHover(a, cx);
+    })
     .on_mouse_down("right", (_e, cx) => {
       cx.stop_propagation();
       openOverlay({ mod: "flotilla-map", props: { role: "ship-menu", address: a.address }, kind: "popup", at: "pointer", width: 240, height: 232 });
@@ -401,17 +429,52 @@ function beaconTag(t, beacon) {
   return beacon.kind === "failed" ? pulse(tag, "ambient") : tag;
 }
 
-// Crates stacked beside a station for its uncommitted changes.
-function cargoStack(load) {
+// How long a crate click waits for its sector switch to land.
+const CHANGES_WAIT_MS = 3000;
+
+function showChanges() {
+  command("layout.show", { id: "panel" });
+  command("layout.select", { stack: "panel-body", child: "changes" });
+}
+
+// Crates stacked beside a station for its uncommitted changes. A click opens
+// Herdr's Changes panel on that sector, which shows its folder's diff.
+function cargoStack(load, sector, openChanges) {
   const count = crates(load.files);
   return v_flex()
-    .id(`cargo-${load.sector}`)
+    .id(`cargo-${sector.id}`)
     .absolute()
     .right(0)
     .bottom(NAMEPLATE_H)
     .gap(1)
-    .tooltip(`${load.files} uncommitted ${load.files === 1 ? "file" : "files"}`)
+    .cursor_pointer()
+    .tooltip(`${load.files} uncommitted ${load.files === 1 ? "file" : "files"} · click to see the changes`)
+    // The station underneath starts a drag on press and switches on click;
+    // a click on the crates is theirs alone.
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+    .on_click((_e, cx) => {
+      cx.stop_propagation();
+      openChanges(sector);
+    })
     .children(Array.from({ length: count }, () => image("mods/flotilla-map/crate.svg").w(CRATE.w).h(CRATE.h)));
+}
+
+// A red antenna light gets a pulsing halo behind it, so a sector that needs
+// you shows across the map. The light is at (28.5, 3) on the station sprite
+// as drawn, and the sprite sits ANTENNA_INSET in from the station's box.
+const ANTENNA_INSET = 20;
+const ANTENNA = { x: 28.5, y: 3 };
+const HALO = { w: 22, h: 16 };
+
+function antennaHalo(t) {
+  const halo = div()
+    .absolute()
+    .left(ANTENNA_INSET + ANTENNA.x - HALO.w / 2)
+    .top(ANTENNA.y - HALO.h / 2)
+    .w(HALO.w)
+    .h(HALO.h)
+    .bg(`${colors(t).status.blocked}99`);
+  return pulse(halo, "urgent");
 }
 
 // `drag` is the scene's dragging: pressing a station starts it, and a press
@@ -434,7 +497,9 @@ function station(s, spot, t, beacon, load, drag, light) {
     })
     .on_mouse_down("right", (_e, cx) => openSectorMenu(cx, s))
     .when(Boolean(beacon), (el) => el.child(beaconTag(t, beacon)))
-    .when(Boolean(load?.files), (el) => el.child(cargoStack(load)))
+    // After the beacon, so its tag doesn't cover the halo.
+    .when(light === "blocked", (el) => el.child(antennaHalo(t)))
+    .when(Boolean(load?.files), (el) => el.child(cargoStack(load, s, drag.openChanges)))
     .child(image(`mods/flotilla-map/station-${light}.svg`).w(STATION.w).h(STATION.h))
     .child(nameplate(t, s.active ? `▸${s.name}` : s.name, s.active ? c.interactive : c.quiet, STATION.w + 40));
 }
@@ -685,6 +750,8 @@ export class Scene {
     // their station's pad, and ships whose agent is gone that are flying off.
     this.lastSpots = null;
     this.classes = new Map();
+    // The latest line of each agent hovered recently: { text, at }.
+    this.peeks = new Map();
     // Dragging a station or L1LY: { kind, id, from, start, at, moved }.
     this.drag = null;
     this.dragEndedAt = 0;
@@ -694,7 +761,29 @@ export class Scene {
       },
       // A click right after a drag ended (or during one) belongs to the drag.
       wasDrag: () => Boolean(this.drag?.moved) || Date.now() - this.dragEndedAt < 300,
+      // The Changes panel shows the active sector's folder, and opening it
+      // while the switch is still landing leaves it closed. So it opens
+      // right away on the active sector, or once the switch to another lands.
+      openChanges: (sector) => {
+        if (sectorsNow().find((s) => s.active)?.id === sector.id) {
+          showChanges();
+          return;
+        }
+        this.changesFor = { id: sector.id, until: Date.now() + CHANGES_WAIT_MS };
+        command("space.select", { id: sector.id });
+      },
     };
+    this.changesFor = null;
+    cx.timer.every(100, () => {
+      if (!this.changesFor) return;
+      if (Date.now() > this.changesFor.until) {
+        this.changesFor = null;
+        return;
+      }
+      if (sectorsNow().find((s) => s.active)?.id !== this.changesFor.id) return;
+      this.changesFor = null;
+      showChanges();
+    });
     this.launching = new Map();
     this.departing = new Map();
     this.comet = null;
@@ -721,6 +810,7 @@ export class Scene {
     cx.timer.every(POLL_MS, (cx) => this.pollBeacons(cx));
     this.pollCargo(cx);
     cx.timer.every(CARGO_POLL_MS, (cx) => this.pollCargo(cx));
+    cx.timer.every(SUBAGENTS_POLL_MS, (cx) => this.pollSubagents(cx));
     // Ships always move on through launches, turns and departures, so none
     // waits on a pad while the window is hidden. Only the decoration (demo
     // phases, comets, the alert pulse) waits for the window to be on screen.
@@ -838,6 +928,22 @@ export class Scene {
     this.lastSpots = spots;
   }
 
+  // Reads the helper list off each working agent's screen. Shared only when
+  // it changes.
+  pollSubagents(cx) {
+    if (checking() || this.readingHelpers || !visible() || demoOn()) return;
+    this.readingHelpers = true;
+    cx.spawn(async () => {
+      const found = {};
+      for (const a of fleetNow().filter((x) => x.status === "working")) {
+        const list = await fetchSubagents(a.address);
+        if (list.length) found[a.address] = list;
+      }
+      if (JSON.stringify(found) !== JSON.stringify(shared(SUBAGENTS_KEY) ?? {})) setShared(SUBAGENTS_KEY, found);
+      this.readingHelpers = false;
+    });
+  }
+
   // Two quick `git` calls per local sector. Shared only when it changes.
   pollCargo(cx) {
     if (checking() || this.loadingCargo || !visible() || demoOn()) return;
@@ -868,6 +974,26 @@ export class Scene {
       }
       if (JSON.stringify(beacons) !== JSON.stringify(shared(BEACONS_KEY) ?? {})) setShared(BEACONS_KEY, beacons);
       this.polling = false;
+    });
+  }
+
+  // Reads a hovered ship's agent screen for its tooltip, unless it was read
+  // in the last PEEK_FRESH_MS.
+  fetchPeek(a, cx) {
+    const now = Date.now();
+    const cached = this.peeks.get(a.address);
+    if (cached && (cached.pending || now - cached.at < PEEK_FRESH_MS)) return;
+    if (a.demo) {
+      this.peeks.set(a.address, { text: peekLine(DEMO_TRANSMISSION[0].text), at: now });
+      cx.notify();
+      return;
+    }
+    this.peeks.set(a.address, { ...cached, pending: true });
+    cx.spawn(async (cx) => {
+      const read = await hc(["read", a.address, "--lines", "40"]).catch(() => null);
+      const latest = read && read.code === 0 ? transmission(read.stdout)[0] : null;
+      this.peeks.set(a.address, { text: latest ? peekLine(latest.text) : null, at: Date.now() });
+      cx.notify();
     });
   }
 
@@ -965,6 +1091,9 @@ export class Scene {
     for (const address of this.classes.keys()) {
       if (!spots.has(address) && !this.departing.has(address)) this.classes.delete(address);
     }
+    for (const address of this.peeks.keys()) {
+      if (!spots.has(address)) this.peeks.delete(address);
+    }
     const drawn = new Map(fleet.map((a) => [a.address, this.launching.has(a.address) ? pad(map, a, height) : spots.get(a.address)]));
     this.trackTurns(drawn);
     this.trackHelpers(helpers, fleet, map, height);
@@ -976,7 +1105,9 @@ export class Scene {
     }
     if (!alert) this.alertSince = null;
 
-    const deliveries = fleet.filter((a) => a.status === "done").length;
+    const delivered = fleet.filter((a) => a.status === "done");
+    const deliveries = delivered.length;
+    const oldest = delivered.reduce((first, a) => (!first || (a.since ?? 0) < (first.since ?? 0) ? a : first), null);
     const hallSpot = drawnAt("hall", "hall", map.hall);
     const hall = v_flex()
       .id("flotilla-hall")
@@ -984,8 +1115,13 @@ export class Scene {
       .left(hallSpot.x)
       .top(hallSpot.y)
       .cursor_grab()
-      .tooltip("L1LY · drag to move")
+      .tooltip(oldest ? `L1LY · click to review ${label(oldest)}, the oldest of ${deliveries} · drag to move` : "L1LY · all clear · drag to move")
       .on_mouse_down("left", (e) => this.dragApi.start("hall", "hall", e, map.hall))
+      // The review queue: each click goes to the delivery that has waited
+      // longest. Looking at it docks it, so the next click finds the next one.
+      .on_click(() => {
+        if (oldest && !this.dragApi.wasDrag()) command("agent.focus", { terminal: oldest.address });
+      })
       .w(HALL.w)
       .items_center()
       .child(image("mods/flotilla-map/hall.svg").w(HALL.w).h(HALL.h).flex_none())
@@ -1023,6 +1159,8 @@ export class Scene {
       .children(sectors.filter((s) => map.stations.has(s.id)).map((s) => station(s, drawnAt("station", s.id, map.stations.get(s.id)), t, beacons[s.id], cargo[s.id], this.dragApi, latest.get(s.id)?.status ?? "idle")))
       .children(fleet.map((a) => ship(a, drawn.get(a.address), t, {
         selected: a.address === selected,
+        peek: this.peeks.get(a.address)?.text ?? null,
+        onHover: (ship, cx) => this.fetchPeek(ship, cx),
         plate: plates.get(a.address) ?? "name",
         turning: this.turning.get(a.address)?.sprite ?? null,
         helpers: helpers.filter((h) => h.parent === a.address),

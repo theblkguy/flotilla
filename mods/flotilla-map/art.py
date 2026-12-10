@@ -326,6 +326,17 @@ TAD_MOODS = {
     "alert": (["YYY", "YPY", "YYY"], "#ff4f6e", True),
     "happy": (["GMG", "MGM", "GGG"], "#6bff8f", False),
 }
+# Idle frames: a mood's mouth and mic light with other eyes. A blink drops
+# the lid to the middle of the eye, sleep drops it to the bottom, and a
+# glance moves the pupil to one side.
+TAD_IDLE = {
+    "calm-blink": ("calm", ["GGG", "MMM", "GGG"]),
+    "busy-blink": ("busy", ["GGG", "MMM", "GGG"]),
+    "alert-blink": ("alert", ["GGG", "MMM", "GGG"]),
+    "calm-left": ("calm", ["GGG", "PYY", "YYY"]),
+    "calm-right": ("calm", ["GGG", "YYP", "YYY"]),
+    "calm-sleep": ("calm", ["GGG", "GGG", "MMM"]),
+}
 
 
 # ---- procedural art -----------------------------------------------------
@@ -666,7 +677,8 @@ for status, light in STATION_LIGHTS.items():
 lit("crate", CRATE, CRATE_PAL)
 lilypad("hall")
 
-for mood, (eye, light, mouth_open) in TAD_MOODS.items():
+def tad(name, mood, eye):
+    _, light, mouth_open = TAD_MOODS[mood]
     g = [list(row) for row in TAD]
     for i in range(3):
         g[1 + i][2:5] = list(eye[i])
@@ -684,10 +696,21 @@ for mood, (eye, light, mouth_open) in TAD_MOODS.items():
         cells = [(x, y) for y in range(1, 4) for x in range(x0, x0 + 3) if g[y][x] == "P"]
         if cells:
             x, y = cells[0]
-            glints.append((2 * x, 2 * y, "W"))
             if mood in BIG_PUPILS:
-                glints += [(2 * x + dx, 2 * y + dy, "P") for dx, dy in ((2, 0), (2, 1), (0, 2), (1, 2), (2, 2))]
-    lit(f"tad-{mood}", ["".join(row) for row in g], {**TAD_PAL, "B": light}, flat="YPWBMRk", marks=glints)
+                # The pupil grows toward the middle of the eye, so a pupil in
+                # the eye's last column grows to the left.
+                left = 2 * x - 1 if x == x0 + 2 else 2 * x
+                glints += [(left + dx, 2 * y + dy, "P") for dy in range(3) for dx in range(3)]
+                glints.append((left, 2 * y, "W"))
+            else:
+                glints.append((2 * x, 2 * y, "W"))
+    lit(f"tad-{name}", ["".join(row) for row in g], {**TAD_PAL, "B": light}, flat="YPWBMRk", marks=glints)
+
+
+for mood, (eye, _, _) in TAD_MOODS.items():
+    tad(mood, mood, eye)
+for name, (mood, eye) in TAD_IDLE.items():
+    tad(name, mood, eye)
 
 planet("planet-big", 52, ["#ff9ad5", "#e86fb8", "#ffb0de", "#c45a9e", "#e86fb8", "#ff9ad5", "#b24c8f"], 1)
 planet("planet-moon", 18, ["#8fb0ff", "#5c8dff", "#8fb0ff", "#4a6fd0"], 2)
@@ -706,6 +729,18 @@ comet("comet-left", False)
 
 for pose, light in ESCORT_LIGHTS.items():
     lit(f"escort-{pose}", ESCORT, {**SHIP_PAL, "L": light}, flat="Ln")
+
+# A helper running inside its agent's session: a little quad drone with a
+# violet light, the same size as an escort so it orbits the same way.
+AGENT_DRONE = [
+    "D.......D",
+    "GGWWWWWGG",
+    ".GWnLnWG.",
+    "D.GLLLG.D",
+    "...D.D...",
+]
+assert len(AGENT_DRONE) == len(ESCORT) and all(len(row) == len(ESCORT[0]) for row in AGENT_DRONE)
+lit("escort-agent", AGENT_DRONE, {**SHIP_PAL, "L": "#c77dff"}, flat="Ln")
 
 burst("flash", 15, "#a6fff8", "#5ff2e8")
 burst("flare", 13, "#ffd98a", "#ffc04d")

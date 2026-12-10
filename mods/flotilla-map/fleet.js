@@ -4,6 +4,7 @@ import { MOTION, scenery, loop } from "./tokens.js";
 import { demoFleet, demoSpaces, demoHelpers, demoBeacons, demoCargo } from "./demo.js";
 import { BEACONS_KEY } from "./beacons.js";
 import { CARGO_KEY } from "./cargo.js";
+import { SUBAGENTS_KEY } from "./subagents.js";
 
 // Where every role gets its data: the real fleet, or the made-up one when the
 // layout's "Demo fleet" option is on.
@@ -35,10 +36,17 @@ export function roman(n) {
 }
 
 // Helpers are terminals an agent started (`hc run`), still running.
+// Helpers an agent runs inside its own session join them, read from its
+// screen; their address is made from their name and task, so it stays put.
 export function helpersNow(fleet) {
   if (demoOn()) return demoHelpers(Date.now());
   const ships = new Set(fleet.map((a) => a.address));
-  return terminals().filter((x) => x.state === "live" && ships.has(x.parent));
+  const inSession = Object.entries(shared(SUBAGENTS_KEY) ?? {})
+    .filter(([parent]) => ships.has(parent))
+    .flatMap(([parent, list]) => list.map((h) => ({
+      address: `${parent}:${h.name}:${h.task}`, parent, name: `${h.name}: ${h.task}`, status: "working", kind: "agent",
+    })));
+  return [...terminals().filter((x) => x.state === "live" && ships.has(x.parent)), ...inSession];
 }
 
 // Each sector's pull request beacon, by sector id.

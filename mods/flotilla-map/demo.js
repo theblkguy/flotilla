@@ -128,6 +128,10 @@ export function demoHelpers(now) {
         status: ["working", "running", "idle"][i],
       });
     }
+    // Now and then a ship runs a helper inside its own session too.
+    if ((p + a.tab_index) % 3 === 0) {
+      helpers.push({ address: `${a.address}-agent`, parent: a.address, name: "Explore: Finding the billing export job", status: "working", kind: "agent" });
+    }
   }
   return helpers;
 }
