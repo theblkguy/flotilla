@@ -1024,32 +1024,62 @@ function alertFrame(t, settled) {
 // A slim banner across the top of the map while CI fails on a repo's default
 // branch, above L1LY and the stations. Several red repos share one line.
 // Clicking it opens the first one's failed run.
+// The failed runs you've dismissed from the banner, newest last. Kept in
+// shared state so a restart doesn't bring them back.
+const MAINCI_DISMISSED_KEY = "flotilla.main-ci-dismissed";
+const DISMISSED_KEPT = 20;
+
+function dismissMainCi(red) {
+  const before = shared(MAINCI_DISMISSED_KEY) ?? [];
+  setShared(MAINCI_DISMISSED_KEY, [...before, ...red.map((ci) => ci.url)].slice(-DISMISSED_KEPT));
+}
+
 function mainCiBanner(t, red, width) {
   const c = colors(t);
   const [first, ...rest] = red;
   const more = rest.length ? ` · +${rest.length} more ${rest.length === 1 ? "repo" : "repos"}` : "";
-  return pulse(div()
+  const message = div()
+    .id("flotilla-main-ci-run")
+    .flex_1()
+    .min_w(0)
+    .truncate()
+    .cursor_pointer()
+    .tooltip(`CI failed on ${red.map((ci) => `${ci.branch} in ${ci.repo}`).join(", ")} · click to open the failed run`)
+    .on_click((_e, cx) => {
+      cx.stop_propagation();
+      openUrl(first.url);
+    })
+    .child(`⚠ ${first.branch} is red in ${first.repo} · CI failed: ${first.failed.join(", ")}${more}`);
+  const close = div()
+    .id("flotilla-main-ci-dismiss")
+    .px(SPACE.half)
+    .flex_none()
+    .text_color(c.quiet)
+    .hover((el) => el.text_color(c.interactive))
+    .tooltip("Dismiss until another run fails")
+    .on_click((_e, cx) => {
+      cx.stop_propagation();
+      dismissMainCi(red);
+    })
+    .child("×");
+  return pulse(h_flex()
     .id("flotilla-main-ci")
     .absolute()
     .left(SPACE.one)
     .top(SPACE.half)
     .w(width - SPACE.two)
-    .px(SPACE.half)
+    .items_center()
+    .gap(SPACE.half)
+    .pl(SPACE.half)
     .bg(c.plate)
     .border(1)
     .border_color(c.status.blocked)
     .text_color(c.status.blocked)
-    .truncate()
-    .cursor_pointer()
     .hover((el) => el.border_color(c.interactive))
-    .tooltip(`CI failed on ${red.map((ci) => `${ci.branch} in ${ci.repo}`).join(", ")} · click to open the failed run`)
-    // A station dragged up under the banner stays put; this click is the run's.
+    // A station dragged up under the banner stays put; the clicks are the banner's.
     .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-    .on_click((_e, cx) => {
-      cx.stop_propagation();
-      openUrl(first.url);
-    })
-    .child(`⚠ ${first.branch} is red in ${first.repo} · CI failed: ${first.failed.join(", ")}${more}`), "ambient");
+    .child(message)
+    .child(close), "ambient");
 }
 
 export class Scene {
@@ -1581,7 +1611,9 @@ export class Scene {
     const drift = driftNow();
     const prs = prsNow();
     const reviews = reviewsNow();
-    const redMain = Object.values(mainCiNow()).filter((ci) => ci.state === "red");
+    // A failure you've dismissed stays hidden; a new failing run shows again.
+    const dismissed = new Set(shared(MAINCI_DISMISSED_KEY) ?? []);
+    const redMain = Object.values(mainCiNow()).filter((ci) => ci.state === "red" && !dismissed.has(ci.url));
     const { width, height } = this.size;
     const map = chart(width, height, sectors, shared(PINS_KEY) ?? {}, reviews.length > 0);
     // Each station's antenna light: the status of its sector's most recently

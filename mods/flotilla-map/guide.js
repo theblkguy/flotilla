@@ -126,7 +126,7 @@ export class Guide {
           entry(t, linkSample(c.faint, div().size(4).flex_none().bg(c.text)), "Comms",
             "When one agent messages another with hc send, a bright dot flies from sender to receiver, then a faint line stays for about 20 seconds. Hover it to read the message. TAD-OHW logs each one."),
           entry(t, div().px(SPACE.half).bg(c.plate).border(1).border_color(c.status.blocked).text_color(c.status.blocked).child("⚠ main is red"), "Red main branch",
-            "A banner across the top of the map when CI fails on a repo's default branch, with the workflows that failed. Click it to open the failed run. TAD-OHW logs when it turns red and when it's green again."),
+            "A banner across the top of the map when CI fails on a repo's default branch, with the workflows that failed. Click it to open the failed run. TAD-OHW logs when it turns red and when it's green again. Click × to dismiss it until another run fails."),
         ]))
         .child(section(t, "THE TOP BAR", [
           entry(t, div().text_color(c.status.working).child("▶ 3 in flight"), "Fleet counts",
