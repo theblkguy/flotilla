@@ -91,7 +91,7 @@ export class Guide {
             "Claude Code flies a Dart, Codex a Lance and other agents a Skiff. Hover a ship for its callsign."),
         ]))
         .child(section(t, "THE MAP", [
-          entry(t, sprite("station", 57, 45), "Stations are sectors", "Each Herdr space is a sector. Its tabs are missions."),
+          entry(t, sprite("station-working", 57, 45), "Stations are sectors", "Each Herdr space is a sector. Its tabs are missions. The antenna light shows its latest chat's status, in the same colors as TAD-OHW's mic."),
           entry(t, sprite("hall", 98, 42), "L1LY", "Deliveries wait here until you review them."),
           entry(t, v_flex().gap(SPACE.half).items_center().child(beaconSample(t, "failed")).child(beaconSample(t, "ready")),
             "Pull request beacons", "Above a station: in review, checks running, CI failed or ready. Click a failed one to see which checks failed, or any other to open the PR."),

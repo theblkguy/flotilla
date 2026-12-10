@@ -492,9 +492,10 @@ export class Tad {
     if (this.report?.blocked && fleet.find((a) => a.address === this.report.address)?.status !== "blocked") {
       this.report = { ...this.report, blocked: false, prompt: null };
     }
-    // A new red alert opens its card when nothing else is showing.
+    // A new red alert opens its card over anything but another alert's card,
+    // so it never pushes aside a question you're in the middle of answering.
     const alert = events.find((e) => e.kind === "blocked" && e.address);
-    if (alert && !this.report) this.toReport = alert.address;
+    if (alert && !this.report?.blocked) this.toReport = alert.address;
     const face = mood(fleet);
     const tint = { alert: c.status.blocked, happy: c.status.done, busy: c.status.working, calm: c.quiet }[face];
     const kindColor = { done: c.status.done, blocked: c.status.blocked, working: c.status.working };

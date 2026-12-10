@@ -70,6 +70,8 @@ export function demoFleet(now) {
         tab_name: mission,
         status,
         since: (p - ((si + mi) % 3)) * PHASE_MS,
+        // Higher for a more recent change, like Herdr's own seq.
+        seq: (p - ((si + mi) % 3)) * 100 + si * 10 + mi,
         // A mixed fleet, so every ship class shows.
         ...DEMO_AGENTS[(si + mi) % DEMO_AGENTS.length],
         title: mission,

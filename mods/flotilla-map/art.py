@@ -658,6 +658,11 @@ for cls, grid in (("lance", LANCE), ("skiff", SKIFF)):
         lit(f"ship-{cls}-depart-{heading:03d}", rotated(grid, heading), {**SHIP_PAL, "L": DEPART_LIGHT}, flat="Ln")
 
 lit("station", STATION, BUILDING_PAL, flat="AY")
+# The antenna light shows the status of the sector's most recently changed
+# chat, in the same colors as TAD-OHW's mic light.
+STATION_LIGHTS = {"working": "#ffc04d", "blocked": "#ff4f6e", "done": "#6bff8f", "idle": "#5ff2e8"}
+for status, light in STATION_LIGHTS.items():
+    lit(f"station-{status}", STATION, {**BUILDING_PAL, "A": light}, flat="AY")
 lit("crate", CRATE, CRATE_PAL)
 lilypad("hall")
 

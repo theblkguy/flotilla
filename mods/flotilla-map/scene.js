@@ -415,8 +415,9 @@ function cargoStack(load) {
 }
 
 // `drag` is the scene's dragging: pressing a station starts it, and a press
-// that turned into a drag isn't also a click.
-function station(s, spot, t, beacon, load, drag) {
+// that turned into a drag isn't also a click. `light` is the status its
+// antenna shows.
+function station(s, spot, t, beacon, load, drag, light) {
   const c = colors(t);
   return v_flex()
     .id(`station-${s.id}`)
@@ -434,7 +435,7 @@ function station(s, spot, t, beacon, load, drag) {
     .on_mouse_down("right", (_e, cx) => openSectorMenu(cx, s))
     .when(Boolean(beacon), (el) => el.child(beaconTag(t, beacon)))
     .when(Boolean(load?.files), (el) => el.child(cargoStack(load)))
-    .child(image("mods/flotilla-map/station.svg").w(STATION.w).h(STATION.h))
+    .child(image(`mods/flotilla-map/station-${light}.svg`).w(STATION.w).h(STATION.h))
     .child(nameplate(t, s.active ? `▸${s.name}` : s.name, s.active ? c.interactive : c.quiet, STATION.w + 40));
 }
 
@@ -557,9 +558,73 @@ function lattice(map) {
     .child(image("mods/flotilla-map/lattice.svg").w(LATTICE).h(LATTICE));
 }
 
-// Space traffic. Asteroids and a patrol drone drift on native loops; now and
-// then a comet crosses the map, started by the timer: one frame at its start
-// point, then it glides across.
+// Space traffic. Asteroids drift on native loops; now and then a comet
+// crosses the map, started by the timer: one frame at its start point, then
+// it glides across.
+// The patrol drone scouts: it travels to an area of the map, then explores
+// it for a while, hanging in place or drifting slowly to nearby spots, before
+// heading off to the next area. The timer gives it each move a moment before
+// the last one ends.
+const DRONE = { w: 33, h: 18 };
+const DRONE_SPEED = { travel: 45, explore: 14 };
+const DRONE_AREA_MIN = 220;
+const DRONE_STAY_MS = { min: 35000, spread: 35000 };
+const DRONE_HOVER_MS = { min: 2500, spread: 4000 };
+const DRONE_EXPLORE_RADIUS = 80;
+const DRONE_TURN_EARLY_MS = 300;
+
+function droneSpot(size) {
+  return {
+    x: 20 + Math.random() * Math.max(1, size.width - DRONE.w - 40),
+    y: 40 + Math.random() * Math.max(1, size.height - DRONE.h - 80),
+  };
+}
+
+function droneMove(from, to, speed, now, area) {
+  const duration = (Math.hypot(to.x - from.x, to.y - from.y) / speed) * 1000;
+  return { ...to, duration, until: now + duration, area };
+}
+
+function nextDroneLeg(d, size, now) {
+  if (!d) {
+    const spot = droneSpot(size);
+    return { ...spot, duration: 0, until: now, area: { ...spot, leaveAt: now + DRONE_STAY_MS.min + Math.random() * DRONE_STAY_MS.spread } };
+  }
+  // Time to move on: a new area well away from this one.
+  if (now >= d.area.leaveAt) {
+    let to = droneSpot(size);
+    for (let tries = 0; tries < 8 && Math.hypot(to.x - d.x, to.y - d.y) < DRONE_AREA_MIN; tries++) to = droneSpot(size);
+    const leg = droneMove(d, to, DRONE_SPEED.travel, now, null);
+    return { ...leg, area: { ...to, leaveAt: leg.until + DRONE_STAY_MS.min + Math.random() * DRONE_STAY_MS.spread } };
+  }
+  // Exploring: hang in place for a few seconds, or drift to a nearby spot.
+  if (Math.random() < 0.5) {
+    const hover = DRONE_HOVER_MS.min + Math.random() * DRONE_HOVER_MS.spread;
+    return { x: d.x, y: d.y, duration: 0, until: now + hover, area: d.area };
+  }
+  const angle = Math.random() * Math.PI * 2;
+  const reach = 20 + Math.random() * (DRONE_EXPLORE_RADIUS - 20);
+  const to = {
+    x: Math.max(20, Math.min(size.width - DRONE.w - 20, d.area.x + Math.cos(angle) * reach)),
+    y: Math.max(40, Math.min(size.height - DRONE.h - 40, d.area.y + Math.sin(angle) * reach)),
+  };
+  return droneMove(d, to, DRONE_SPEED.explore, now, d.area);
+}
+
+function drone(d) {
+  const hover = loop(div().relative().child(image("mods/flotilla-map/drone.svg").w(DRONE.w).h(DRONE.h)),
+    "top", { from: 0, to: 3, period: MOTION.ambient });
+  return div()
+    .id("patrol-drone")
+    .absolute()
+    .left(d.x)
+    .top(d.y)
+    .transition("left", { duration: d.duration || 1, easing: "ease-in-out" })
+    .transition("top", { duration: d.duration || 1, easing: "ease-in-out" })
+    .opacity(scenery())
+    .child(hover);
+}
+
 const COMET_MS = 9000;
 const COMET = { duration: COMET_MS, easing: "linear" };
 const COMET_GAP_MS = { min: 18000, spread: 27000 };
@@ -596,7 +661,6 @@ function drifters(width, height) {
   return [
     ["asteroid-a", 27, 27, [0.17, 0.23], [0.15, 0.2], [46000, 31000]],
     ["asteroid-b", 20, 20, [0.52, 0.57], [0.74, 0.79], [38000, 27000]],
-    ["drone", 33, 18, [0.2, 0.33], [0.84, 0.84], [18000, 0]],
   ].map(([art, w, h, [x1, x2], [y1, y2], [px, py]]) => {
     const drifter = image(`mods/flotilla-map/${art}.svg`).absolute().left(width * x1).top(height * y1).w(w).h(h).opacity(scenery());
     const across = loop(drifter, "left", { from: width * x1, to: width * x2, period: px });
@@ -635,6 +699,9 @@ export class Scene {
     this.departing = new Map();
     this.comet = null;
     this.comets = 0;
+    // The patrol drone's current leg: where it's heading, how long the leg
+    // takes and when it gets there.
+    this.drone = null;
     this.nextCometAt = Date.now() + 8000;
     this.alertSince = null;
     this.alertSettled = false;
@@ -723,6 +790,10 @@ export class Scene {
       if (!onScreen) {
         if (changed) cx.notify();
         return;
+      }
+      if (trafficOn() && !stillness() && (!this.drone || now >= this.drone.until - DRONE_TURN_EARLY_MS)) {
+        this.drone = nextDroneLeg(this.drone, this.size, now);
+        changed = true;
       }
       if (this.comet && !this.comet.flying) {
         this.comet = { ...this.comet, flying: true, at: now };
@@ -877,6 +948,12 @@ export class Scene {
     const cargo = cargoNow();
     const { width, height } = this.size;
     const map = chart(width, height, sectors, shared(PINS_KEY) ?? {});
+    // Each station's antenna light: the status of its sector's most recently
+    // changed chat, or idle when it has none.
+    const latest = new Map();
+    for (const a of fleet) {
+      if (!latest.has(a.space) || a.seq > latest.get(a.space).seq) latest.set(a.space, a);
+    }
     // While dragging, only the thing under the pointer moves; ships and
     // everything else find their places again on drop.
     const dragged = this.drag?.moved ? this.drag : null;
@@ -940,9 +1017,10 @@ export class Scene {
       .child(lattice(map))
       .when(trafficOn(), (el) => el.children(drifters(width, height)))
       .when(Boolean(this.comet) && trafficOn() && !stillness(), (el) => el.child(comet(this.comet)))
+      .when(Boolean(this.drone) && trafficOn(), (el) => el.child(drone(this.drone)))
       .when(alert, (el) => el.child(alertFrame(t, this.alertSettled)))
       .child(hall)
-      .children(sectors.filter((s) => map.stations.has(s.id)).map((s) => station(s, drawnAt("station", s.id, map.stations.get(s.id)), t, beacons[s.id], cargo[s.id], this.dragApi)))
+      .children(sectors.filter((s) => map.stations.has(s.id)).map((s) => station(s, drawnAt("station", s.id, map.stations.get(s.id)), t, beacons[s.id], cargo[s.id], this.dragApi, latest.get(s.id)?.status ?? "idle")))
       .children(fleet.map((a) => ship(a, drawn.get(a.address), t, {
         selected: a.address === selected,
         plate: plates.get(a.address) ?? "name",
