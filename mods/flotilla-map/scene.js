@@ -1412,8 +1412,9 @@ export class Scene {
   // and the menu's choices that still apply, only when they change.
   updateCollapse(fleet, sectors, beacons, prs) {
     const choices = shared(COLLAPSE_CHOICES_KEY) ?? {};
-    const found = collapsing({ sectors, fleet, beacons, prs, choices, quietSince: this.quietSince, now: Date.now(), wait: demoOn() ? 0 : QUIET_MS });
+    const found = collapsing({ sectors, fleet, beacons, prs, choices, quietSince: this.quietSince, activeBefore: this.activeBefore, now: Date.now(), wait: demoOn() ? 0 : QUIET_MS });
     this.quietSince = found.quietSince;
+    this.activeBefore = sectors.find((s) => s.active)?.id ?? null;
     if (JSON.stringify(found.choices) !== JSON.stringify(choices)) setShared(COLLAPSE_CHOICES_KEY, found.choices);
     if (JSON.stringify(found.collapsed) !== JSON.stringify(shared(COLLAPSED_KEY) ?? [])) setShared(COLLAPSED_KEY, found.collapsed);
     return new Set(found.collapsed);

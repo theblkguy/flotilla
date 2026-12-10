@@ -28,11 +28,11 @@ export function openSectorMenu(cx, sector = null) {
   });
 }
 
-// A sector can be collapsed or expanded by hand unless it's the one you're
-// in, or a ship there needs you (it would open again at once).
+// A sector can be collapsed or expanded by hand unless a ship there needs
+// you (it would open again at once).
 export function canToggle(sector) {
   if (isCollapsed(sector.id)) return true;
-  return !sector.active && sector.status !== "blocked" && sector.status !== "done";
+  return sector.status !== "blocked" && sector.status !== "done";
 }
 
 export function isCollapsed(id) {
