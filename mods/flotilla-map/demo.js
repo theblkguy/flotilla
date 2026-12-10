@@ -163,6 +163,16 @@ export function demoCargo(now) {
   return cargo;
 }
 
+// One sector falls further behind its default branch each phase, and another
+// would conflict every few phases, so both drift tags show.
+export function demoDrift(now) {
+  const p = phase(now);
+  const [, behind, , conflicted] = sectorList();
+  const drift = { [behind.id]: { behind: 10 + (p % 6) * 3, conflicts: 0, base: "origin/main", sector: behind.name } };
+  if (p % 3 === 0) drift[conflicted.id] = { behind: 4, conflicts: 2, base: "origin/main", sector: conflicted.name };
+  return drift;
+}
+
 // What a demo ship on red alert is waiting on.
 export const DEMO_PROMPT = {
   question: "Do you want to proceed?",

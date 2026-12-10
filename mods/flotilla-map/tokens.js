@@ -1,4 +1,4 @@
-import { layoutOptions } from "herdr";
+import { layoutOptions, window as appWindow } from "herdr";
 
 // Design tokens for the Flotilla layout: the one place that decides what colors
 // mean, how far the scenery sits back, and how things move. Every role reads
@@ -52,17 +52,45 @@ export function trafficOn() {
 // Reduced motion (Settings > Look) stops everything ambient: twinkling,
 // bobbing, orbits, pulses, flicker, comets and effects. Ships still glide to
 // new spots, since where a ship is shows its status.
+//
+// Ambient motion also rests while Herdr isn't the focused app, unless
+// "Animate in the background" is on. GPUI redraws the whole window every
+// frame while anything loops, so a resting map costs about half the CPU.
 export function stillness() {
-  return layoutOptions().reduced_motion === true;
+  if (layoutOptions().reduced_motion === true) return true;
+  return layoutOptions().background_motion !== true && appWindow()?.active === false;
+}
+
+// Urgent pulses (a red alert) keep going in the background, since that's
+// when they matter most. Only Reduced motion stops them.
+
+// Ambient motion is stepped on one clock, about 8 frames a second, the way
+// old pixel-art games animated, instead of GPUI loops that redraw at the
+// display's full rate. Each helper below works out where its element is at
+// this moment, and the roles that animate redraw every AMBIENT_MS.
+export const AMBIENT_MS = 125;
+
+// Where a there-and-back cycle of `period` ms is right now, from 0 to 1 and
+// back: a smooth wave, or a straight zigzag for "linear".
+function cycle(period, easing) {
+  const t = (Date.now() % period) / period;
+  return easing === "linear" ? 1 - Math.abs(2 * t - 1) : 0.5 - 0.5 * Math.cos(2 * Math.PI * t);
+}
+
+function step(el, property, { from, to, period = 1000, easing }) {
+  const value = from + (to - from) * cycle(period, easing);
+  // Positions land on whole pixels, like the art.
+  return el[property](property === "opacity" ? value : Math.round(value));
 }
 
 export function loop(el, property, policy) {
-  return stillness() ? el : el.loop(property, policy);
+  return stillness() ? el : step(el, property, policy);
 }
 
 // Animated text, or one steady frame of it when motion is reduced.
 export function frames(el, list, ms) {
-  return stillness() ? el.child(list[Math.floor(list.length / 2)]) : el.frames(list, ms);
+  if (stillness()) return el.child(list[Math.floor(list.length / 2)]);
+  return el.child(list[Math.floor(Date.now() / ms) % list.length]);
 }
 
 // Two speeds of motion. Ambient motion is slow and never asks for attention;
@@ -70,15 +98,16 @@ export function frames(el, list, ms) {
 export const MOTION = {
   ambient: 2400,
   urgent: 500,
-  // A blocked ship's shake: quick and small, so it reads as distress.
-  shake: 140,
+  // A blocked ship's shake: quick and small, so it reads as distress. Two
+  // clock ticks per cycle, so each frame flips between its two ends.
+  shake: 250,
 };
 
 // Things that need you pulse; nothing else does. Blocked is urgent, a
 // delivery waiting for review is not.
 export function pulse(el, urgency) {
-  if (stillness()) return el;
+  if (urgency === "urgent" ? layoutOptions().reduced_motion === true : stillness()) return el;
   return urgency === "urgent"
-    ? el.loop("opacity", { from: 0.35, to: 1, period: MOTION.urgent })
-    : el.loop("opacity", { from: 0.6, to: 1, period: MOTION.ambient });
+    ? step(el, "opacity", { from: 0.35, to: 1, period: MOTION.urgent })
+    : step(el, "opacity", { from: 0.6, to: 1, period: MOTION.ambient });
 }

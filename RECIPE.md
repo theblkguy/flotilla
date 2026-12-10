@@ -20,6 +20,7 @@ Top to bottom, left to right:
    - Helpers an agent runs inside its own session (Claude Code's background agents, which have no terminal) fly as violet **drones** among the escorts. The scene reads them every 5s from the list Claude Code prints under `● main` at the bottom of each working agent's screen (`hc read --lines 12`), and TAD-OHW logs them coming and going like any helper.
    - A **beacon** tag above a station shows its branch's pull request: `#4200 IN REVIEW`, `CHECKS…`, `CI FAILED` (pulses) or `READY`.
    - **Crates** (amber, 18x14) stack beside a station for uncommitted changes: one per 5 files, up to 3.
+   - A **drift** tag under a station's name shows when its branch needs a rebase: `⚠ CONFLICTS` (red) when merging the default branch would conflict (`git merge-tree --write-tree`), else `⟲ 23 BEHIND` (amber) when it is 10 or more commits behind `origin/<default>` as of the last fetch (`git rev-list --count`). It never fetches, and skips the default branch itself and remote sectors. Polled every 2 minutes.
 5. **Terminal and TAD-OHW** (2/5 of the height). The active tab's panes on the left. On the right, TAD-OHW's panel (340px, folds to a 56px strip with `»`):
    - A framed portrait: TAD-OHW (34x46 sprite at 3x, bobbing) beside the **REPORTING ON · DART-21** card with the ship's name, status, time in it, sector and mission, and **Go** and **Next »** buttons.
    - While idle TAD-OHW blinks for 150ms every 3 to 7 seconds (not when happy, his eyes are already shut). When calm he also glances left or right for 1.5 to 2.5 seconds every 15 to 35 seconds, and after 10 minutes with nothing new in his log he dozes (eyes shut, a faint `z z` drifting by his head) until the next event. Reduced motion or a hidden window shows the plain mood sprite.
@@ -57,6 +58,8 @@ Top to bottom, left to right:
 
 ## Watch out
 
+- Keep ambient motion off GPUI's own `.loop()` and long `.transition()`s. While any of them runs, GPUI redraws the whole window at the display's rate (120fps on a ProMotion Mac), and how many things move barely matters. Flotilla steps twinkles, bobs, orbits, pulses, the drone and comets on one ~8fps clock (`AMBIENT_MS` in tokens.js): each helper works out its value from the time, and the scene and TAD-OHW redraw on that clock. Ships still glide on transitions, since those only run when a status changes. Measured on an M5: Herdr went from ~32% of a core to ~20% while animating, and rests near ~11% when Herdr isn't focused.
+- Don't draw the starfield as elements: at a normal map size that was ~600 stars and 11.5 ms of every 14.7 ms frame. It's one pre-rendered `starfield.svg` (2400x1500, drawn at its own size and clipped) with 24 live twinkling stars on top.
 - A `.transition()` only animates a property the element already declares, and only between renders of the same element id. Give ships, escorts and puffs stable ids, and declare `width`, `height` and `opacity` on live ships, or shrinking and fading jump.
 - Async host calls (`exec`, `hc`, `playSound`) started inside `render()` never run. Queue them (`toSay`, `toPlay`) and run them from a `cx.timer`. Sync calls (`setShared`, `setWindowTitle`, `setBadge`, `localStorage`) are fine in `render()`.
 - An agent can first appear already done or blocked: count that as the delivery or the alert, or quick agents never show up in the log or the tally.

@@ -101,7 +101,7 @@ export class Guide {
           entry(t, v_flex().gap(SPACE.half).items_center().child(beaconSample(t, "failed")).child(beaconSample(t, "ready")),
             "Pull request beacons", "Above a station: in review, checks running, CI failed or ready. Click a failed one to see which checks failed, or any other to open the PR."),
           entry(t, v_flex().gap(1).child(sprite("crate", 18, 14)).child(sprite("crate", 18, 14)), "Cargo",
-            "Crates beside a station are its folder's uncommitted changes, one per five files. Click them to see the diff. Commit and TAD-OHW logs the cargo as secured."),
+            "Crates beside a station are its folder's uncommitted changes, one per five files. Click them to see the diff. Commit and TAD-OHW logs the cargo as secured. A tag under a station's name means its branch needs a rebase: CONFLICTS when merging the default branch would conflict, or BEHIND when it trails by 10 or more commits as of your last fetch."),
         ]))
         .child(section(t, "THE TOP BAR", [
           entry(t, div().text_color(c.status.working).child("▶ 3 in flight"), "Fleet counts",

@@ -7,6 +7,7 @@ just fattening pixels, then lit: lighter along top edges, darker underneath,
 with a thin dark outline. Planets, L1LY, the Lattice and the nebula are
 drawn procedurally with ordered (Bayer) dithering between shade levels."""
 import math
+import random
 import os
 
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
@@ -668,7 +669,39 @@ for cls, grid in (("lance", LANCE), ("skiff", SKIFF)):
     for heading in DEPART_HEADINGS:
         lit(f"ship-{cls}-depart-{heading:03d}", rotated(grid, heading), {**SHIP_PAL, "L": DEPART_LIGHT}, flat="Ln")
 
+def sky(name, width, height, density=30):
+    """The map's still starfield as one picture, so the scene draws one image
+    instead of hundreds of star elements. Same spacing, shapes and tints as
+    the live stars: dots, small pluses and sparkles, mostly in the theme's
+    dim blue with a few blue-white and warm ones."""
+    shapes = {
+        "dot": [(0, 0), (1, 0), (0, 1), (1, 1)],
+        "plus": [(2, 0), (2, 1), (0, 2), (1, 2), (2, 2), (3, 2), (4, 2), (2, 3), (2, 4)],
+        "spark": [(0, 0), (4, 0), (1, 1), (3, 1), (2, 2), (1, 3), (3, 3), (0, 4), (4, 4)],
+    }
+    glyphs = ["dot", "dot", "plus", "dot", "spark", "dot"]
+    tints = ["#5d6a9e", "#5d6a9e", "#a6c8ff", "#5d6a9e", "#ffe6a8", "#5d6a9e", "#ffffff"]
+    count = (width * height) // (density * 60)
+    # One path per tint, each pixel a 1x1 square, keeps the file small.
+    paths = {}
+    # A seeded generator: the same sky on every build, with no streaks.
+    rng = random.Random(7)
+    for i in range(count):
+        x = rng.randrange(width - 5)
+        y = rng.randrange(height - 5)
+        cells = paths.setdefault(tints[i % len(tints)], [])
+        for dx, dy in shapes[glyphs[i % len(glyphs)]]:
+            cells.append(f"M{x + dx} {y + dy}h1v1h-1z")
+    with open(f"{name}.svg", "w") as f:
+        f.write(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" shape-rendering="crispEdges">\n')
+        for color, cells in paths.items():
+            f.write(f'<path fill="{color}" d="{"".join(cells)}"/>\n')
+        f.write("</svg>\n")
+    print(f"wrote {name}.svg {width}x{height} ({count} stars)")
+
+
 lit("station", STATION, BUILDING_PAL, flat="AY")
+sky("starfield", 2400, 1500)
 # The antenna light shows the status of the sector's most recently changed
 # chat, in the same colors as TAD-OHW's mic light.
 STATION_LIGHTS = {"working": "#ffc04d", "blocked": "#ff4f6e", "done": "#6bff8f", "idle": "#5ff2e8"}

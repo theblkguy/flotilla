@@ -308,6 +308,12 @@
       "description": "Stop the ambient animation: twinkling, bobbing, orbits, pulses and effects. Ships still move to show their status.",
       "default": false
     },
+    "background_motion": {
+      "kind": "switch",
+      "label": "Animate in the background",
+      "description": "Keep the map's ambient motion going while Herdr isn't the focused app. Off saves about half of Herdr's CPU while you work elsewhere; alerts still pulse either way.",
+      "default": false
+    },
     "tally": {
       "kind": "switch",
       "label": "Mission tally",

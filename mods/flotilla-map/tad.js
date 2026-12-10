@@ -236,7 +236,14 @@ export class Tad {
     this.glance = null;
     this.glanceAt = Date.now() + between(GLANCE_GAP_MS);
     this.glanceUntil = 0;
+    this.resting = stillness();
     cx.timer.every(IDLE_TICK_MS, (cx) => {
+      // Focus came or went: redraw once so his bob starts or stops. While he
+      // isn't resting, every tick is a frame of his stepped bob.
+      if (stillness() !== this.resting || !stillness()) {
+        this.resting = stillness();
+        if (visible()) cx.notify();
+      }
       // While the window is hidden he shows his plain mood sprite.
       if (!visible()) {
         this.frame = null;

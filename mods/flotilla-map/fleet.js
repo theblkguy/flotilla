@@ -1,9 +1,10 @@
 import { div } from "gpui-kit";
 import { agents, spaces, terminals, shared, focused, layoutOptions, run, exec, window as appWindow } from "herdr";
 import { MOTION, scenery, loop } from "./tokens.js";
-import { demoFleet, demoSpaces, demoHelpers, demoBeacons, demoCargo } from "./demo.js";
+import { demoFleet, demoSpaces, demoHelpers, demoBeacons, demoCargo, demoDrift } from "./demo.js";
 import { BEACONS_KEY } from "./beacons.js";
 import { CARGO_KEY } from "./cargo.js";
+import { DRIFT_KEY } from "./drift.js";
 import { SUBAGENTS_KEY } from "./subagents.js";
 
 // Where every role gets its data: the real fleet, or the made-up one when the
@@ -37,14 +38,15 @@ export function roman(n) {
 
 // Helpers are terminals an agent started (`hc run`), still running.
 // Helpers an agent runs inside its own session join them, read from its
-// screen; their address is made from their name and task, so it stays put.
+// screen. The text after a helper's name is what it's doing right now and
+// keeps changing, so its address is its name and place in the list.
 export function helpersNow(fleet) {
   if (demoOn()) return demoHelpers(Date.now());
   const ships = new Set(fleet.map((a) => a.address));
   const inSession = Object.entries(shared(SUBAGENTS_KEY) ?? {})
     .filter(([parent]) => ships.has(parent))
-    .flatMap(([parent, list]) => list.map((h) => ({
-      address: `${parent}:${h.name}:${h.task}`, parent, name: `${h.name}: ${h.task}`, status: "working", kind: "agent",
+    .flatMap(([parent, list]) => list.map((h, i) => ({
+      address: `${parent}:${h.name}:${i}`, parent, name: `${h.name}: ${h.task}`, status: "working", kind: "agent",
     })));
   return [...terminals().filter((x) => x.state === "live" && ships.has(x.parent)), ...inSession];
 }
@@ -57,6 +59,11 @@ export function beaconsNow() {
 // Each sector's uncommitted changes, by sector id.
 export function cargoNow() {
   return demoOn() ? demoCargo(Date.now()) : (shared(CARGO_KEY) ?? {});
+}
+
+// How far each sector's branch has drifted from the default branch, by sector id.
+export function driftNow() {
+  return demoOn() ? demoDrift(Date.now()) : (shared(DRIFT_KEY) ?? {});
 }
 
 export function openUrl(url) {
@@ -184,13 +191,23 @@ const STARS = ["∙", "·", "+", "∙", "*", "·"];
 // Stars are scenery: they twinkle slowly and never brighter than the layer.
 const STAR_TINTS = [null, null, "#a6c8ff", null, "#ffe6a8", null, "#ffffff"];
 
-export function starfield(width, height, color, density = 38) {
-  const count = Math.max(12, Math.floor((width * height) / (density * 60)));
+// A fixed spot from 0 to 1 for star `i`: the same on every render, and
+// mixed well enough that stars don't fall into lines.
+function starSpot(i, salt) {
+  let n = Math.imul(i + 1, 0x9e3779b1) ^ salt;
+  n = Math.imul(n ^ (n >>> 15), 0x85ebca6b);
+  n = Math.imul(n ^ (n >>> 13), 0xc2b2ae35);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+
+// Twinkling stars as elements. The map draws only a few over its still
+// starfield picture (`limit`); small panels draw them all.
+export function starfield(width, height, color, density = 38, limit = Infinity) {
+  const count = Math.min(limit, Math.max(12, Math.floor((width * height) / (density * 60))));
   const stars = [];
   for (let i = 0; i < count; i++) {
-    // A fixed hash per index keeps stars still between renders.
-    const x = ((i * 9301 + 49297) % 233280) / 233280;
-    const y = ((i * 4507 + 1013) % 7919) / 7919;
+    const x = starSpot(i, 0x51ed);
+    const y = starSpot(i, 0x2f7a);
     const star = div()
       .absolute()
       .left(Math.floor(x * width))

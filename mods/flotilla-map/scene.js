@@ -1,14 +1,15 @@
 import { div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, settings, shared, setShared, openOverlay, checking, hc } from "herdr";
-import { PINS_KEY, SELECTED, REPORT, label, shipSprite, shipClass, departSprite, callsign, starfield, fleetNow, sectorsNow, helpersNow, beaconsNow, cargoNow, command, openUrl, visible, demoOn } from "./fleet.js";
+import { PINS_KEY, SELECTED, REPORT, label, shipSprite, shipClass, departSprite, callsign, starfield, fleetNow, sectorsNow, helpersNow, beaconsNow, cargoNow, driftNow, command, openUrl, visible, demoOn } from "./fleet.js";
 import { BEACONS_KEY, BEACON_WORDS, POLL_MS, fetchBeacon } from "./beacons.js";
 import { CARGO_KEY, CARGO_POLL_MS, crates, fetchCargo } from "./cargo.js";
+import { DRIFT_KEY, DRIFT_POLL_MS, driftTag, fetchDrift } from "./drift.js";
 import { SUBAGENTS_KEY, SUBAGENTS_POLL_MS, fetchSubagents } from "./subagents.js";
 import { phase, PHASE_KEY, DEMO_TRANSMISSION } from "./demo.js";
 import { transmission } from "./tad.js";
 import { openSectorMenu } from "./sector-menu.js";
-import { PIXEL, MOTION, SPACE, colors, pulse, scenery, trafficOn, stillness, loop, frames } from "./tokens.js";
+import { PIXEL, MOTION, SPACE, AMBIENT_MS, colors, pulse, scenery, trafficOn, stillness, loop, frames } from "./tokens.js";
 
 // Sprite sizes on screen. art.py draws them at double detail, so most show
 // at 1.5x their pixel grid to stay the same size on the map.
@@ -91,6 +92,8 @@ function chart(width, height, sectors, pins = {}) {
 
 // Room above a station for its pull request beacon.
 const BEACON_H = 24;
+// Room under a station's name plate for its drift tag.
+const DRIFT_H = 22;
 
 function overlaps(a, b) {
   return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
@@ -123,8 +126,10 @@ NUDGES.sort((a, b) => Math.hypot(a.dx, a.dy * 2) - Math.hypot(b.dx, b.dy * 2));
 // how many ships had to keep an overlapping one.
 function settle(spots, tagged, plates, map, width, height) {
   const taken = [
-    // A beacon tag can be wider than the station, so a station keeps a label's width clear.
-    ...[...map.stations.values()].map((st) => ({ x: st.x - 20, y: st.y - BEACON_H, w: Math.max(STATION.w + 40, LABEL_W), h: STATION.h + 24 + BEACON_H })),
+    // A beacon tag can be wider than the station, so a station keeps a label's
+    // width clear. Every station keeps room for a drift tag, so ships don't
+    // move when one appears.
+    ...[...map.stations.values()].map((st) => ({ x: st.x - 20, y: st.y - BEACON_H, w: Math.max(STATION.w + 40, LABEL_W), h: STATION.h + 24 + BEACON_H + DRIFT_H })),
     { x: map.hall.x, y: map.hall.y, w: HALL.w, h: HALL_BLOCK },
     { x: map.lattice.x, y: map.lattice.y, w: LATTICE, h: LATTICE },
   ];
@@ -429,6 +434,11 @@ function beaconTag(t, beacon) {
   return beacon.kind === "failed" ? pulse(tag, "ambient") : tag;
 }
 
+// The still starfield picture, drawn at its own size and clipped by the map,
+// and how many live stars twinkle over it.
+const SKY = { w: 2400, h: 1500 };
+const TWINKLERS = 24;
+
 // How long a crate click waits for its sector switch to land.
 const CHANGES_WAIT_MS = 3000;
 
@@ -459,6 +469,29 @@ function cargoStack(load, sector, openChanges) {
     .children(Array.from({ length: count }, () => image("mods/flotilla-map/crate.svg").w(CRATE.w).h(CRATE.h)));
 }
 
+// A drift tag under a station's name plate: its branch is far behind the
+// default branch, or merging the default branch in would conflict.
+function driftLabel(t, sector, tag) {
+  const c = colors(t);
+  const color = tag.kind === "conflicts" ? c.status.blocked : c.status.working;
+  return h_flex()
+    .absolute()
+    .top(STATION.h + NAMEPLATE_H + 2)
+    .left(0)
+    .right(0)
+    .justify_center()
+    .child(div()
+      .id(`drift-${sector.id}`)
+      .px(SPACE.half)
+      .bg(c.plate)
+      .border(1)
+      .border_color(color)
+      .text_color(color)
+      .whitespace_nowrap()
+      .tooltip(tag.tip)
+      .child(tag.text));
+}
+
 // A red antenna light gets a pulsing halo behind it, so a sector that needs
 // you shows across the map. The light is at (28.5, 3) on the station sprite
 // as drawn, and the sprite sits ANTENNA_INSET in from the station's box.
@@ -480,8 +513,9 @@ function antennaHalo(t) {
 // `drag` is the scene's dragging: pressing a station starts it, and a press
 // that turned into a drag isn't also a click. `light` is the status its
 // antenna shows.
-function station(s, spot, t, beacon, load, drag, light) {
+function station(s, spot, t, beacon, load, drift, drag, light) {
   const c = colors(t);
+  const tag = driftTag(drift);
   return v_flex()
     .id(`station-${s.id}`)
     .absolute()
@@ -501,7 +535,8 @@ function station(s, spot, t, beacon, load, drag, light) {
     .when(light === "blocked", (el) => el.child(antennaHalo(t)))
     .when(Boolean(load?.files), (el) => el.child(cargoStack(load, s, drag.openChanges)))
     .child(image(`mods/flotilla-map/station-${light}.svg`).w(STATION.w).h(STATION.h))
-    .child(nameplate(t, s.active ? `▸${s.name}` : s.name, s.active ? c.interactive : c.quiet, STATION.w + 40));
+    .child(nameplate(t, s.active ? `▸${s.name}` : s.name, s.active ? c.interactive : c.quiet, STATION.w + 40))
+    .when(Boolean(tag), (el) => el.child(driftLabel(t, s, tag)));
 }
 
 // Scenery behind everything: [art, left, top, width, height]. It all draws
@@ -647,13 +682,21 @@ function droneSpot(size) {
 
 function droneMove(from, to, speed, now, area) {
   const duration = (Math.hypot(to.x - from.x, to.y - from.y) / speed) * 1000;
-  return { ...to, duration, until: now + duration, area };
+  return { ...to, from: { x: from.x, y: from.y }, start: now, duration, until: now + duration, area };
+}
+
+// Where something gliding from `from` to `to` is now, `progress` of the way
+// there (0 to 1), on whole pixels. The ambient clock redraws it each frame.
+function along(from, to, progress, eased) {
+  const p = Math.min(1, Math.max(0, progress));
+  const k = eased ? 0.5 - 0.5 * Math.cos(Math.PI * p) : p;
+  return { x: Math.round(from.x + (to.x - from.x) * k), y: Math.round(from.y + (to.y - from.y) * k) };
 }
 
 function nextDroneLeg(d, size, now) {
   if (!d) {
     const spot = droneSpot(size);
-    return { ...spot, duration: 0, until: now, area: { ...spot, leaveAt: now + DRONE_STAY_MS.min + Math.random() * DRONE_STAY_MS.spread } };
+    return { ...spot, from: spot, start: now, duration: 0, until: now, area: { ...spot, leaveAt: now + DRONE_STAY_MS.min + Math.random() * DRONE_STAY_MS.spread } };
   }
   // Time to move on: a new area well away from this one.
   if (now >= d.area.leaveAt) {
@@ -665,7 +708,7 @@ function nextDroneLeg(d, size, now) {
   // Exploring: hang in place for a few seconds, or drift to a nearby spot.
   if (Math.random() < 0.5) {
     const hover = DRONE_HOVER_MS.min + Math.random() * DRONE_HOVER_MS.spread;
-    return { x: d.x, y: d.y, duration: 0, until: now + hover, area: d.area };
+    return { x: d.x, y: d.y, from: { x: d.x, y: d.y }, start: now, duration: 0, until: now + hover, area: d.area };
   }
   const angle = Math.random() * Math.PI * 2;
   const reach = 20 + Math.random() * (DRONE_EXPLORE_RADIUS - 20);
@@ -679,19 +722,17 @@ function nextDroneLeg(d, size, now) {
 function drone(d) {
   const hover = loop(div().relative().child(image("mods/flotilla-map/drone.svg").w(DRONE.w).h(DRONE.h)),
     "top", { from: 0, to: 3, period: MOTION.ambient });
+  const at = d.duration ? along(d.from, d, (Date.now() - d.start) / d.duration, true) : d;
   return div()
     .id("patrol-drone")
     .absolute()
-    .left(d.x)
-    .top(d.y)
-    .transition("left", { duration: d.duration || 1, easing: "ease-in-out" })
-    .transition("top", { duration: d.duration || 1, easing: "ease-in-out" })
+    .left(at.x)
+    .top(at.y)
     .opacity(scenery())
     .child(hover);
 }
 
 const COMET_MS = 9000;
-const COMET = { duration: COMET_MS, easing: "linear" };
 const COMET_GAP_MS = { min: 18000, spread: 27000 };
 
 function newComet(id, { width, height }) {
@@ -708,14 +749,12 @@ function newComet(id, { width, height }) {
 }
 
 function comet(c) {
-  const spot = c.flying ? c.to : c.from;
+  const spot = c.flying ? along(c.from, c.to, (Date.now() - c.at) / COMET_MS, false) : c.from;
   return div()
     .id(`comet-${c.id}`)
     .absolute()
     .left(spot.x)
     .top(spot.y)
-    .transition("left", COMET)
-    .transition("top", COMET)
     .opacity(scenery())
     .child(image(`mods/flotilla-map/${c.sprite}.svg`).w(60).h(18));
 }
@@ -739,7 +778,7 @@ const ALERT_PULSE_MS = 6000;
 
 function alertFrame(t, settled) {
   const frame = div().absolute().left(0).top(0).size_full().border(2).border_color(colors(t).status.blocked);
-  return settled || stillness() ? frame.opacity(0.25) : frame.loop("opacity", { from: 0.15, to: 0.7, period: MOTION.ambient / 2 });
+  return settled ? frame.opacity(0.25) : loop(frame.opacity(0.25), "opacity", { from: 0.15, to: 0.7, period: MOTION.ambient / 2 });
 }
 
 export class Scene {
@@ -773,6 +812,14 @@ export class Scene {
         command("space.select", { id: sector.id });
       },
     };
+    // The ambient clock: redraw a frame of stepped motion while the window is
+    // on screen and something should be moving, which includes a red alert's
+    // pulse while Herdr is in the background.
+    cx.timer.every(AMBIENT_MS, (cx) => {
+      if (!visible() || checking()) return;
+      if (stillness() && !fleetNow().some((a) => a.status === "blocked")) return;
+      cx.notify();
+    });
     this.changesFor = null;
     cx.timer.every(100, () => {
       if (!this.changesFor) return;
@@ -810,6 +857,8 @@ export class Scene {
     cx.timer.every(POLL_MS, (cx) => this.pollBeacons(cx));
     this.pollCargo(cx);
     cx.timer.every(CARGO_POLL_MS, (cx) => this.pollCargo(cx));
+    this.pollDrift(cx);
+    cx.timer.every(DRIFT_POLL_MS, (cx) => this.pollDrift(cx));
     cx.timer.every(SUBAGENTS_POLL_MS, (cx) => this.pollSubagents(cx));
     // Ships always move on through launches, turns and departures, so none
     // waits on a pad while the window is hidden. Only the decoration (demo
@@ -818,6 +867,11 @@ export class Scene {
       const now = Date.now();
       const onScreen = visible();
       let changed = false;
+      // Focus came or went: redraw once so ambient loops start or stop.
+      if (stillness() !== this.resting) {
+        this.resting = stillness();
+        changed = true;
+      }
       // The demo fleet changes with its phase; sharing the phase redraws
       // every role at once.
       if (onScreen && demoOn() && phase(now) !== this.demoPhase) {
@@ -960,6 +1014,23 @@ export class Scene {
     });
   }
 
+  // Up to five `git` calls per local sector on a branch. Shared only when it
+  // changes.
+  pollDrift(cx) {
+    if (checking() || this.loadingDrift || !visible() || demoOn()) return;
+    this.loadingDrift = true;
+    cx.spawn(async () => {
+      const drift = {};
+      for (const s of sectorsNow()) {
+        if (s.machine || !s.folder || !s.branch) continue;
+        const found = await fetchDrift(s);
+        if (found) drift[s.id] = { ...found, sector: s.name };
+      }
+      if (JSON.stringify(drift) !== JSON.stringify(shared(DRIFT_KEY) ?? {})) setShared(DRIFT_KEY, drift);
+      this.loadingDrift = false;
+    });
+  }
+
   // One `gh` call per local sector on a branch. Beacons are only shared when
   // they change, since sharing redraws every role.
   pollBeacons(cx) {
@@ -1072,6 +1143,7 @@ export class Scene {
     const helpers = helpersNow(fleet);
     const beacons = beaconsNow();
     const cargo = cargoNow();
+    const drift = driftNow();
     const { width, height } = this.size;
     const map = chart(width, height, sectors, shared(PINS_KEY) ?? {});
     // Each station's antenna light: the status of its sector's most recently
@@ -1147,7 +1219,9 @@ export class Scene {
         this.size = { width: size.width / zoom, height: size.height / zoom };
         cx.notify();
       })
-      .children(starfield(width, height, c.faint, 30))
+      // The still sky is one picture; a few stars on top twinkle.
+      .child(image("mods/flotilla-map/starfield.svg").absolute().left(0).top(0).w(SKY.w).h(SKY.h).opacity(scenery() * 0.6))
+      .children(starfield(width, height, c.faint, 30, TWINKLERS))
       .children(backdrop(width, height).map(([art, x, y, w, h]) =>
         image(`mods/flotilla-map/${art}.svg`).absolute().left(x).top(y).w(w).h(h).opacity(scenery())))
       .child(lattice(map))
@@ -1156,7 +1230,7 @@ export class Scene {
       .when(Boolean(this.drone) && trafficOn(), (el) => el.child(drone(this.drone)))
       .when(alert, (el) => el.child(alertFrame(t, this.alertSettled)))
       .child(hall)
-      .children(sectors.filter((s) => map.stations.has(s.id)).map((s) => station(s, drawnAt("station", s.id, map.stations.get(s.id)), t, beacons[s.id], cargo[s.id], this.dragApi, latest.get(s.id)?.status ?? "idle")))
+      .children(sectors.filter((s) => map.stations.has(s.id)).map((s) => station(s, drawnAt("station", s.id, map.stations.get(s.id)), t, beacons[s.id], cargo[s.id], drift[s.id], this.dragApi, latest.get(s.id)?.status ?? "idle")))
       .children(fleet.map((a) => ship(a, drawn.get(a.address), t, {
         selected: a.address === selected,
         peek: this.peeks.get(a.address)?.text ?? null,
