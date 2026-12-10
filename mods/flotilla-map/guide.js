@@ -120,7 +120,7 @@ export class Guide {
           entry(t, sprite("courier", 20, 12), "Review requests",
             "A courier docks beside L1LY for each open pull request where someone asked for your review. Click one to open it on GitHub. It turns amber after a day of waiting and red after two. A bright dot above one means new commits since your review."),
           entry(t, v_flex().gap(SPACE.half).items_center().child(beaconSample(t, "failed")).child(beaconSample(t, "ready")),
-            "Pull request beacons", "Above a station: in review, checks running, CI failed, conflicts, changes requested or ready. The ones that need you pulse. TAD-OHW logs each change and every new comment or review, and who it's from. Click a failed one to see which checks failed, or any other to open the PR."),
+            "Pull request beacons", "Above a station: in review, checks running, CI failed, conflicts, changes requested, ready or queued to merge. The ones that need you pulse. TAD-OHW logs each change and every new comment or review, and who it's from, and chimes when it merges. Click a failed one to see which checks failed, or any other to open the PR."),
           entry(t, v_flex().gap(1).child(sprite("crate", 18, 14)).child(sprite("crate", 18, 14)), "Cargo",
             "Crates beside a station are its folder's uncommitted changes, one per five files. Click them to see the diff. Commit and TAD-OHW logs the cargo as secured. A tag under a station's name means its branch needs a rebase: CONFLICTS when merging the default branch would conflict, or BEHIND when it trails by 10 or more commits as of your last fetch."),
           entry(t, linkSample(c.quiet, div().px(SPACE.half).bg(c.plate).text_color(c.quiet).child("#4331")), "Formations",

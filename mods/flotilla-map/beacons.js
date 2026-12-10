@@ -31,8 +31,16 @@ export function feedbackFrom(pr, me) {
 
 // One beacon from `gh pr view --json`. Checks come as CheckRuns (status and
 // conclusion) or older StatusContexts (state). The most urgent state wins:
-// failing checks, then merge conflicts, then changes requested.
+// failing checks, then merge conflicts, then changes requested. A merged or
+// closed PR keeps a beacon so TAD-OHW can say which it was, but it isn't
+// drawn (see beaconShown). `queued` is set when auto-merge is on; a place in
+// a merge queue is added by fetchBeacon.
 export function beaconFrom(pr, me) {
+  const feedback = feedbackFrom(pr, me);
+  const said = { count: feedback.length, recent: feedback.slice(0, FEEDBACK_KEPT) };
+  if (pr.state === "MERGED" || pr.state === "CLOSED") {
+    return { kind: pr.state === "MERGED" ? "merged" : "closed", number: pr.number, url: pr.url, failures: [], queued: null, feedback: said };
+  }
   if (pr.state !== "OPEN") return null;
   const checks = pr.statusCheckRollup ?? [];
   const failures = checks
@@ -46,8 +54,24 @@ export function beaconFrom(pr, me) {
     : running ? "running"
     : pr.reviewDecision === "APPROVED" ? "ready"
     : "review";
-  const feedback = feedbackFrom(pr, me);
-  return { kind, number: pr.number, url: pr.url, failures, feedback: { count: feedback.length, recent: feedback.slice(0, FEEDBACK_KEPT) } };
+  const queued = pr.autoMergeRequest ? { by: "auto-merge" } : null;
+  return { kind, number: pr.number, url: pr.url, failures, queued, feedback: said };
+}
+
+// Whether a beacon is drawn over its station. A merged or closed PR has
+// nothing more to say on the map.
+export function beaconShown(beacon) {
+  return Boolean(beacon) && beacon.kind !== "merged" && beacon.kind !== "closed";
+}
+
+// Queued to merge with nothing holding it up: its tag says QUEUED.
+export function beaconQueued(beacon) {
+  return Boolean(beacon.queued) && !["failed", "conflicts", "changes"].includes(beacon.kind);
+}
+
+// The word on a beacon's tag.
+export function beaconWord(beacon) {
+  return beaconQueued(beacon) ? BEACON_WORDS.queued : BEACON_WORDS[beacon.kind];
 }
 
 // Your GitHub login, asked once, so your own comments aren't news.
@@ -62,11 +86,14 @@ export async function myLogin() {
 
 // The beacon for a sector's branch, from the shared PR cache in prs.js (so a
 // ship on the same branch costs no second call). No PR, no repo, no `gh` or
-// no network all mean no beacon.
-export async function fetchBeacon(sector, prFor) {
+// no network all mean no beacon. An approved PR may be waiting in a merge
+// queue, which `queueSpot` (prs.js) finds.
+export async function fetchBeacon(sector, prFor, queueSpot) {
   const me = await myLogin();
   const raw = await prFor(sector.folder, sector.branch);
-  return raw ? beaconFrom(raw, me) : null;
+  const beacon = raw ? beaconFrom(raw, me) : null;
+  if (beacon && !beacon.queued && raw.state === "OPEN" && raw.reviewDecision === "APPROVED") beacon.queued = await queueSpot(raw.url, raw.number);
+  return beacon;
 }
 
-export const BEACON_WORDS = { review: "IN REVIEW", running: "CHECKS…", failed: "CI FAILED", conflicts: "CONFLICTS", changes: "CHANGES REQ.", ready: "READY" };
+export const BEACON_WORDS = { review: "IN REVIEW", running: "CHECKS…", failed: "CI FAILED", conflicts: "CONFLICTS", changes: "CHANGES REQ.", ready: "READY", queued: "QUEUED", merged: "MERGED", closed: "CLOSED" };

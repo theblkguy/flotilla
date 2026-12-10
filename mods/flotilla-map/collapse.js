@@ -21,8 +21,9 @@ export const COLLAPSE_CHOICES_KEY = "flotilla.collapse-choices";
 // How long a sector has to stay quiet before it collapses on its own.
 export const QUIET_MS = 5 * 60 * 1000;
 
-// Beacon states that need you. A PR waiting on reviewers doesn't; checks
-// running don't either, but they keep a sector open.
+// Beacon states that need you. A PR waiting on reviewers doesn't, nor does
+// a merged or closed one; checks running don't either, but they keep a
+// sector open.
 const BEACON_NEEDS_YOU = new Set(["failed", "conflicts", "changes", "ready"]);
 
 function needsYou(crew, beacon, prs) {
@@ -33,7 +34,7 @@ function needsYou(crew, beacon, prs) {
 
 function quiet(sector, crew, beacon, prs) {
   if (sector.active || needsYou(crew, beacon, prs)) return false;
-  return crew.every((a) => a.status === "idle") && (!beacon || beacon.kind === "review");
+  return crew.every((a) => a.status === "idle") && (!beacon || ["review", "merged", "closed"].includes(beacon.kind));
 }
 
 // Works out which sectors are collapsed. `quietSince` maps a sector id to

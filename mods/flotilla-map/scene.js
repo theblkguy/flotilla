@@ -2,7 +2,7 @@ import { div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, settings, shared, setShared, openOverlay, checking, hc, panes } from "herdr";
 import { PINS_KEY, SELECTED, REPORT, SHIP_POSE, label, shipSprite, shipClass, departSprite, callsign, starfield, fleetNow, sectorsNow, helpersNow, beaconsNow, cargoNow, commsNow, collisionsNow, driftNow, reviewsNow, prsNow, mainCiNow, command, openUrl, visible, demoOn, screensNow } from "./fleet.js";
-import { BEACONS_KEY, BEACON_WORDS, fetchBeacon } from "./beacons.js";
+import { BEACONS_KEY, beaconQueued, beaconShown, beaconWord, fetchBeacon } from "./beacons.js";
 import { CARGO_KEY, CARGO_POLL_MS, crates, fetchCargo } from "./cargo.js";
 import { COLLISIONS_KEY, COLLISIONS_POLL_MS, COMMS_TRAVEL_MS, COMMS_LINGER_MS, ticketKey, formations, collisionsAmong, fetchCheckout, fetchRepoKey, fetchChangedPaths, travelPoint, dotsBetween } from "./links.js";
 import { DRIFT_KEY, DRIFT_POLL_MS, driftTag, fetchDrift } from "./drift.js";
@@ -12,7 +12,7 @@ import { REVIEWS_KEY, REVIEWS_POLL_MS, fetchReviews, waitingLevel, waitingFor } 
 import { INBOX_KEY, INBOX_POLL_MS, fetchNotifications, inboxFrom } from "./inbox.js";
 import { githubUsage } from "./github.js";
 import { MAINCI_KEY, MAINCI_POLL_MS, fetchRepo, fetchMainCi } from "./mainci.js";
-import { PRS_KEY, PRS_POLL_MS, fetchPr, hasOwnPr, markPrDue, prFor, prLine } from "./prs.js";
+import { PRS_KEY, PRS_POLL_MS, fetchPr, hasOwnPr, markPrDue, mergeQueueSpot, prFor, prLine } from "./prs.js";
 import { phase, PHASE_KEY, DEMO_TRANSMISSION } from "./demo.js";
 import { transmission } from "./tad.js";
 import { openSectorMenu } from "./sector-menu.js";
@@ -544,9 +544,12 @@ function stallLight(t, address, ms) {
 
 // A pull request beacon above a station: the PR's state, and a click opens
 // it. A failing build pulses, since it needs you; the rest hold steady.
+// A queued PR's tag says QUEUED in green, unless something holds it up.
 function beaconTag(t, beacon) {
   const c = colors(t);
-  const color = { review: c.quiet, running: c.status.working, failed: c.status.blocked, conflicts: c.status.blocked, changes: c.status.blocked, ready: c.status.done }[beacon.kind];
+  const word = beaconWord(beacon);
+  const color = beaconQueued(beacon) ? c.status.done : { review: c.quiet, running: c.status.working, failed: c.status.blocked, conflicts: c.status.blocked, changes: c.status.blocked, ready: c.status.done }[beacon.kind];
+  const queue = beacon.queued ? ` · queued to merge (${beacon.queued.by}${beacon.queued.position ? `, position ${beacon.queued.position}` : ""})` : "";
   const tag = h_flex()
     .id(`beacon-${beacon.number}`)
     .absolute()
@@ -561,7 +564,7 @@ function beaconTag(t, beacon) {
     .text_color(color)
     .whitespace_nowrap()
     .hover((el) => el.border_color(c.interactive))
-    .tooltip(beacon.kind === "failed" ? `Pull request #${beacon.number} · click for the failed checks` : `Pull request #${beacon.number} · click to open it`)
+    .tooltip(beacon.kind === "failed" ? `Pull request #${beacon.number}${queue} · click for the failed checks` : `Pull request #${beacon.number}${queue} · click to open it`)
     // The station underneath selects its sector on click; this click is the PR's.
     .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
     .on_click((_e, cx) => {
@@ -571,7 +574,7 @@ function beaconTag(t, beacon) {
       else openUrl(beacon.url);
     })
     .child(div().size(SPACE.one).flex_none().bg(color))
-    .child(`#${beacon.number} ${BEACON_WORDS[beacon.kind]}`);
+    .child(`#${beacon.number} ${word}`);
   // States that need you pulse; the rest hold steady.
   return ["failed", "conflicts", "changes"].includes(beacon.kind) ? pulse(tag, "ambient") : tag;
 }
@@ -713,7 +716,7 @@ function station(s, spot, t, beacon, load, drift, drag, light) {
       if (!drag.wasDrag()) command("space.select", { id: s.id });
     })
     .on_mouse_down("right", (_e, cx) => openSectorMenu(cx, s))
-    .when(Boolean(beacon), (el) => el.child(beaconTag(t, beacon)))
+    .when(beaconShown(beacon), (el) => el.child(beaconTag(t, beacon)))
     // After the beacon, so its tag doesn't cover the halo.
     .when(light === "blocked", (el) => el.child(antennaHalo(t)))
     .when(Boolean(load?.files), (el) => el.child(cargoStack(load, s, drag.openChanges)))
@@ -779,7 +782,7 @@ function smallStation(s, spot, t, { crew, beacon, load, drift, drag, light, sele
     `${s.name} · collapsed`,
     crew.length ? `${crew.length} ${crew.length === 1 ? "ship" : "ships"} docked` : "no ships",
     files ? `${files} uncommitted ${files === 1 ? "file" : "files"}` : null,
-    beacon ? `PR #${beacon.number} ${BEACON_WORDS[beacon.kind].toLowerCase()}` : null,
+    beaconShown(beacon) ? `PR #${beacon.number} ${beaconWord(beacon).toLowerCase()}` : null,
     tag ? (tag.kind === "conflicts" ? `merging ${drift.base} would conflict` : `${drift.behind} commits behind ${drift.base}`) : null,
     "click to go there, right-click for more",
   ].filter(Boolean).join(" · ");
@@ -1651,7 +1654,7 @@ export class Scene {
       const beacons = {};
       for (const s of sectorsNow()) {
         if (s.machine || !s.branch) continue;
-        const beacon = await fetchBeacon(s, prFor);
+        const beacon = await fetchBeacon(s, prFor, mergeQueueSpot);
         if (beacon) beacons[s.id] = { ...beacon, sector: s.name, sectorId: s.id };
       }
       if (JSON.stringify(beacons) !== JSON.stringify(shared(BEACONS_KEY) ?? {})) setShared(BEACONS_KEY, beacons);

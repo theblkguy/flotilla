@@ -155,21 +155,25 @@ export function demoHelpers(now) {
   return helpers;
 }
 
-// A beacon per demo sector, moving through review, checks, a failure and
-// ready, so every beacon and TAD-OHW's CI announcements show up.
-const BEACON_CYCLE = ["review", "running", "failed", "running", "changes", "review", "conflicts", "ready", null];
+// A beacon per demo sector, moving through review, checks, a failure, ready,
+// queued to merge and merged, so every beacon and TAD-OHW's CI and merge
+// announcements show up. "queued" is a ready PR with auto-merge on (even
+// sectors) or a place in a merge queue (odd ones).
+const BEACON_CYCLE = ["review", "running", "failed", "running", "changes", "review", "conflicts", "ready", "queued", "merged", null];
 const DEMO_REVIEWERS = ["ada", "lin", "sam"];
 
 export function demoBeacons(now) {
   const p = phase(now);
   const beacons = {};
   sectorList().forEach((sector, si) => {
-    const kind = BEACON_CYCLE[(p + si * 2) % BEACON_CYCLE.length];
+    const step = BEACON_CYCLE[(p + si * 2) % BEACON_CYCLE.length];
+    const kind = step === "queued" ? "ready" : step;
+    const queued = step === "queued" ? (si % 2 ? { by: "merge queue", position: 2 } : { by: "auto-merge" }) : null;
     const failures = kind === "failed" ? [{ name: "test (1.18)", url: "" }, { name: "credo", url: "" }] : [];
     // A comment lands every couple of phases, so "new comments" shows too.
     const comments = Math.floor((p + si) / 2);
     const recent = [0, 1].map((k) => ({ who: kind === "changes" && k === 0 ? "ada" : DEMO_REVIEWERS[(comments - k + 3) % 3], at: String(comments - k).padStart(8, "0"), kind: kind === "changes" && k === 0 ? "changes" : "comment" }));
-    if (kind && !quietNow(sector.id, p)) beacons[sector.id] = { kind, number: 4200 + si * 7, url: "", sector: sector.name, sectorId: sector.id, failures, feedback: { count: comments, recent } };
+    if (kind && !quietNow(sector.id, p)) beacons[sector.id] = { kind, number: 4200 + si * 7, url: "", sector: sector.name, sectorId: sector.id, failures, queued, feedback: { count: comments, recent } };
   });
   return beacons;
 }

@@ -10,11 +10,12 @@ export const PRS_KEY = "flotilla.prs";
 // The scene looks for due PRs this often; each PR is only asked about when
 // it's due (see prFor).
 export const PRS_POLL_MS = 30000;
-// How long a PR's answer is trusted before asking again: soon while its
-// checks run, slowly once it's settled, and slowest for a branch without one.
-// A notification about the PR, or a ship landing on a new branch, asks at
-// once.
-const RECHECK_MS = { running: 3 * 60000, settled: 10 * 60000, none: 15 * 60000 };
+// How long a PR's answer is trusted before asking again: soonest while it's
+// queued to merge with nothing holding it up (so the merge is news within a
+// couple of minutes), soon while its checks run, slowly once it's settled,
+// and slowest for a branch without one. A notification about the PR, or a
+// ship landing on a new branch, asks at once.
+const RECHECK_MS = { queued: 2 * 60000, running: 3 * 60000, settled: 10 * 60000, none: 15 * 60000 };
 // Branches that never have a PR of their own.
 const MAIN_BRANCHES = new Set(["main", "master", "develop", "trunk"]);
 
@@ -45,16 +46,30 @@ export function stageFrom(pr, me) {
 }
 
 // A PR's place in its repo's merge queue, if the repo uses one. The `gh` CLI
-// doesn't report it, so this asks GitHub's GraphQL API. Null when it isn't
-// queued or the call fails.
-async function mergeQueueSpot(url, number) {
+// doesn't report it, so this asks GitHub's GraphQL API, at most once per
+// RECHECK_MS.queued for each PR (ships and beacons on one PR share it). Null
+// when it isn't queued or the call fails. Finding it queued makes the PR's
+// next check come sooner.
+const queueSpots = new Map();
+
+export async function mergeQueueSpot(url, number) {
+  const known = queueSpots.get(url);
+  const now = Date.now();
+  if (known && now - known.at < RECHECK_MS.queued) return known.spot;
   const repo = url.match(/github\.com\/([^/]+)\/([^/]+)\//);
   if (!repo) return null;
   const query = `query { repository(owner: "${repo[1]}", name: "${repo[2]}") { pullRequest(number: ${number}) { mergeQueueEntry { position } } } }`;
   const read = await gh(["api", "graphql", "-f", `query=${query}`]);
-  if (!read || read.code !== 0) return null;
+  if (!read || read.code !== 0) return known?.spot ?? null;
   const entry = JSON.parse(read.stdout)?.data?.repository?.pullRequest?.mergeQueueEntry;
-  return entry ? { by: "merge queue", position: entry.position } : null;
+  const spot = entry ? { by: "merge queue", position: entry.position } : null;
+  queueSpots.set(url, { spot, at: now });
+  if (spot) {
+    for (const cached of cache.values()) {
+      if (cached.raw?.url === url) cached.nextAt = Math.min(cached.nextAt, now + RECHECK_MS.queued);
+    }
+  }
+  return spot;
 }
 
 // The PR for each repo and branch, shared by sector beacons and ships, so a
@@ -85,8 +100,18 @@ export async function prFor(folder, branch) {
   if (!read) return known?.raw ?? null;
   const raw = read.code === 0 ? JSON.parse(read.stdout) : null;
   const running = (raw?.statusCheckRollup ?? []).some((c) => (c.__typename === "CheckRun" && c.status !== "COMPLETED") || c.state === "PENDING");
-  cache.set(key, { raw, due: false, nextAt: now + (!raw ? RECHECK_MS.none : running ? RECHECK_MS.running : RECHECK_MS.settled) });
+  const wait = !raw ? RECHECK_MS.none : aboutToMerge(raw) ? RECHECK_MS.queued : running ? RECHECK_MS.running : RECHECK_MS.settled;
+  cache.set(key, { raw, due: false, nextAt: now + wait });
   return raw;
+}
+
+// Queued to merge (auto-merge, or a place in a merge queue) with nothing
+// holding it up but checks. Auto-merge can wait days for a review, and that
+// isn't worth checking often.
+function aboutToMerge(raw) {
+  if (raw.state !== "OPEN") return false;
+  if (!raw.autoMergeRequest && !queueSpots.get(raw.url)?.spot) return false;
+  return raw.reviewDecision !== "REVIEW_REQUIRED" && raw.reviewDecision !== "CHANGES_REQUESTED" && raw.mergeable !== "CONFLICTING";
 }
 
 // A notification about this PR: ask about it on the next pass.

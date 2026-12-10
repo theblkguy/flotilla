@@ -326,12 +326,36 @@ function feedbackReport(before, now) {
   return { kind: "working", text: `[${now.sector}: ${n} new ${n === 1 ? "comment" : "comments"} on PR #${now.number} from ${who}.]`, say: `New comments. ${now.sector}.` };
 }
 
-// What TAD-OHW says when a sector's pull request beacon changes. Null when
-// nothing changed.
-function beaconReport(before, now) {
-  if (before?.kind === now?.kind && before?.number === now?.number) return null;
-  if (!now) return { kind: "idle", text: `[${before.sector}: PR #${before.number} closed or merged.]` };
+// What TAD-OHW says when a sector's pull request beacon changes: its new
+// state, and when it's queued to merge. A merge chimes and is said out loud;
+// a close without a merge is only logged. A beacon that goes away (the
+// sector moved to another branch) isn't news.
+function beaconReports(before, now) {
+  if (!now) return [];
+  const same = before?.number === now.number;
   const pr = `PR #${now.number}`;
+  const out = [];
+  if (now.kind === "merged" || now.kind === "closed") {
+    // Only a PR seen open first: a branch merged long ago isn't news.
+    if (!same || before.kind === "merged" || before.kind === "closed") return out;
+    out.push(now.kind === "merged"
+      ? { kind: "done", text: `[${now.sector}: ${pr} merged.]`, say: `Merged. ${now.sector}.` }
+      : { kind: "idle", text: `[${now.sector}: ${pr} closed without merging.]` });
+    return out;
+  }
+  if (!same || before.kind !== now.kind) {
+    // A different PR (the sector moved to another branch) reads as new.
+    const said = beaconState(same ? before : null, now, pr);
+    if (said) out.push(said);
+  }
+  if (now.queued && !(same && before.queued)) {
+    const where = now.queued.position ? ` (merge queue, position ${now.queued.position})` : now.queued.by === "auto-merge" ? " (auto-merge)" : "";
+    out.push({ kind: "working", text: `[${now.sector}: ${pr} queued to merge${where}.]` });
+  }
+  return out;
+}
+
+function beaconState(before, now, pr) {
   switch (now.kind) {
     case "failed": {
       const names = now.failures.slice(0, 2).map((f) => f.name).join(", ");
@@ -348,6 +372,7 @@ function beaconReport(before, now) {
       return before ? { kind: "working", text: `[${now.sector}: checks passed on ${pr}. Awaiting review.]` }
         : { kind: "launch", text: `[${now.sector}: ${pr} opened.]` };
   }
+  return null;
 }
 
 // What TAD-OHW says when a sector's cargo changes: only a commit is news.
@@ -442,8 +467,7 @@ export class Log {
     }
     this.cargo = cargo;
     for (const id of new Set([...Object.keys(this.beacons), ...Object.keys(beacons)])) {
-      const said = beaconReport(this.beacons[id], beacons[id]);
-      if (said) events.push({ ...said, at: now });
+      events.push(...beaconReports(this.beacons[id], beacons[id]).map((said) => ({ ...said, at: now })));
       const feedback = feedbackReport(this.beacons[id], beacons[id]);
       if (feedback) events.push({ ...feedback, at: now });
     }
