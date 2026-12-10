@@ -292,7 +292,7 @@ TAD = [
     "GGeeeGGGGGGfffGG",
     "KKGGGGGGGGGGGGGG",
     "KkkkkBGGGGGGGGGG",
-    "KKMMMBMMMMMMMMMG",
+    "KKGGGMMMMMMMGGGG",
     ".GLLLLLLLLLLLLG.",
     "...GLLLLLLLLG...",
     "....ccOOOOcc....",
@@ -314,8 +314,14 @@ TAD_PAL = {"G": "#5fae4a", "H": "#9ad870", "M": "#1e2e1a", "R": "#7a2a30", "L": 
              "Y": "#e8c44a", "P": "#14101c", "W": "#fffbe6", "c": "#f0e6c8"}
 # Per mood: both eyes (3 rows of 3), the mic light, and whether the mouth is
 # open. Frog pupils are horizontal slits.
+# Moods whose single pupil cell grows from 2x2 to 3x3 after doubling, so a
+# half-lidded eye still shows a full pupil.
+BIG_PUPILS = {"calm"}
+
 TAD_MOODS = {
-    "calm": (["GGG", "PPP", "YYY"], "#5ff2e8", False),
+    # Calm: lids half down over a centered pupil, a sleepy version of alert's
+    # wide-open eyes.
+    "calm": (["GGG", "YPY", "YYY"], "#5ff2e8", False),
     "busy": (["YYY", "YPP", "YYY"], "#ffc04d", False),
     "alert": (["YYY", "YPY", "YYY"], "#ff4f6e", True),
     "happy": (["GMG", "MGM", "GGG"], "#6bff8f", False),
@@ -661,6 +667,9 @@ for mood, (eye, light, mouth_open) in TAD_MOODS.items():
         g[1 + i][2:5] = list(eye[i])
         g[1 + i][11:14] = list(eye[i])
     if mouth_open:
+        # The open mouth covers the line except its first pixel, so that one
+        # goes back to skin.
+        g[6][5] = "G"
         g[6][6:12] = list("RRRRRR")
         g[7][7:11] = list("RRRR")
     # A glint by the first pupil cell of each eye, set after doubling so
@@ -671,6 +680,8 @@ for mood, (eye, light, mouth_open) in TAD_MOODS.items():
         if cells:
             x, y = cells[0]
             glints.append((2 * x, 2 * y, "W"))
+            if mood in BIG_PUPILS:
+                glints += [(2 * x + dx, 2 * y + dy, "P") for dx, dy in ((2, 0), (2, 1), (0, 2), (1, 2), (2, 2))]
     lit(f"tad-{mood}", ["".join(row) for row in g], {**TAD_PAL, "B": light}, flat="YPWBMRk", marks=glints)
 
 planet("planet-big", 52, ["#ff9ad5", "#e86fb8", "#ffb0de", "#c45a9e", "#e86fb8", "#ff9ad5", "#b24c8f"], 1)
