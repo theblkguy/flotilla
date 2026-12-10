@@ -42,7 +42,7 @@ function section(t, title, rows) {
 
 function beaconSample(t, kind) {
   const c = colors(t);
-  const color = { review: c.quiet, running: c.status.working, failed: c.status.blocked, ready: c.status.done }[kind];
+  const color = { review: c.quiet, running: c.status.working, failed: c.status.blocked, conflicts: c.status.blocked, changes: c.status.blocked, ready: c.status.done }[kind];
   return h_flex().gap(SPACE.half).items_center().px(SPACE.half).border(1).border_color(color).text_color(color)
     .child(div().size(SPACE.one).bg(color)).child(BEACON_WORDS[kind]);
 }
@@ -94,20 +94,30 @@ export class Guide {
             "A helper an agent runs inside its own session, like Claude Code's background agents. Hover one to see what it's doing."),
           entry(t, h_flex().gap(SPACE.half).child(sprite("ship-lance-docked", 29, 11)).child(sprite("ship-skiff-docked", 29, 11)), "Ship classes",
             "Claude Code flies a Dart, Codex a Lance and other agents a Skiff. Hover a ship for its callsign and a few words on what it's doing. On a crowded map, ships show their callsign, or only their hull, to make room."),
+          entry(t, h_flex().gap(3).children(["#5ff2e8", "#5ff2e8", null, null].map((fill) => fill ? div().size(6).bg(fill) : div().size(6).border(1).border_color(c.faint))), "Mission pips",
+            "How far the ship's pull request has come: draft, in review, approved, mergeable. Red means something holds it up (conflicts, changes requested, failing checks), with a pulsing pip where it's stuck. All green with the last one pulsing means it's queued to merge. Violet means merged. TAD-OHW announces each step, and new comments. No pips: its branch has no PR."),
         ]))
         .child(section(t, "THE MAP", [
           entry(t, sprite("station-working", 57, 45), "Stations are sectors", "Each Herdr space is a sector. Its tabs are missions. The antenna light shows its latest chat's status, in the same colors as TAD-OHW's mic, and pulses red when that chat needs you. Drag a station to move it."),
           entry(t, sprite("hall", 98, 42), "L1LY", "Deliveries wait here until you review them. Click it to go to the one that has waited longest. Drag it to move it."),
+          entry(t, sprite("courier", 20, 12), "Review requests",
+            "A courier docks beside L1LY for each open pull request where someone asked for your review. Click one to open it on GitHub. It turns amber after a day of waiting and red after two. A bright dot above one means new commits since your review."),
           entry(t, v_flex().gap(SPACE.half).items_center().child(beaconSample(t, "failed")).child(beaconSample(t, "ready")),
-            "Pull request beacons", "Above a station: in review, checks running, CI failed or ready. Click a failed one to see which checks failed, or any other to open the PR."),
+            "Pull request beacons", "Above a station: in review, checks running, CI failed, conflicts, changes requested or ready. The ones that need you pulse. TAD-OHW logs each change and every new comment or review, and who it's from. Click a failed one to see which checks failed, or any other to open the PR."),
           entry(t, v_flex().gap(1).child(sprite("crate", 18, 14)).child(sprite("crate", 18, 14)), "Cargo",
             "Crates beside a station are its folder's uncommitted changes, one per five files. Click them to see the diff. Commit and TAD-OHW logs the cargo as secured. A tag under a station's name means its branch needs a rebase: CONFLICTS when merging the default branch would conflict, or BEHIND when it trails by 10 or more commits as of your last fetch."),
+          entry(t, div().px(SPACE.half).bg(c.plate).border(1).border_color(c.status.blocked).text_color(c.status.blocked).child("⚠ main is red"), "Red main branch",
+            "A banner across the top of the map when CI fails on a repo's default branch, with the workflows that failed. Click it to open the failed run. TAD-OHW logs when it turns red and when it's green again."),
         ]))
         .child(section(t, "THE TOP BAR", [
           entry(t, div().text_color(c.status.working).child("▶ 3 in flight"), "Fleet counts",
             "How many ships are in flight, on red alert, delivered and docked. The window title and Dock badge show the same."),
           entry(t, div().text_color(c.quiet).child("★ 12 missions"), "Mission tally",
             "Missions finished today and your streak of days with one. Click it for the mission debrief: deliveries, alerts, time in flight and the busiest sector."),
+          entry(t, div().text_color(c.quiet).child("✉ 3 to review"), "Review requests",
+            "Pull requests waiting on your review. Click it to see them all on GitHub. Hidden when there are none."),
+          entry(t, div().text_color(c.quiet).child("@ 4 inbox"), "GitHub inbox",
+            "Unread GitHub notifications, apart from review requests. Click it to open them on GitHub. TAD-OHW logs new mentions, assignments and issue comments. Hidden when there are none."),
         ]))
         .child(section(t, "TAD-OHW", [
           entry(t, sprite("tad-calm", 51, 69), "Your ship's computer",
@@ -144,12 +154,12 @@ const STEPS = [
   {
     title: "Reading a ship",
     art: [["ship-flight", 58, 22], ["ship-alert", 58, 22], ["ship-delivered", 58, 22], ["ship-docked", 58, 22]],
-    text: "In flight means working. Red alert means it needs you. Delivered means it finished while you were away. Docked means idle. Hover a ship for a few words on what it's doing.",
+    text: "In flight means working. Red alert means it needs you. Delivered means it finished while you were away. Docked means idle. The pips under a ship show how far its pull request has come. Hover a ship for a few words on what it's doing.",
   },
   {
     title: "L1LY",
     art: [["hall", 147, 63]],
-    text: "Finished work parks here. Click L1LY to go to the delivery that has waited longest; click again for the next. Drag it if you want it somewhere else.",
+    text: "Finished work parks here. Click L1LY to go to the delivery that has waited longest; click again for the next. Drag it if you want it somewhere else. Couriers beside it are pull requests waiting on your review. They turn amber after a day and red after two.",
   },
   {
     title: "TAD-OHW",
@@ -164,7 +174,7 @@ const STEPS = [
   {
     title: "Beacons, cargo and helpers",
     art: [["crate", 18, 14], ["escort-working", 20, 12], ["escort-agent", 20, 12]],
-    text: "A beacon over a station shows its pull request. Crates are uncommitted changes; click them to see the diff. Escorts and violet drones around a ship are its helpers.",
+    text: "A beacon over a station shows its pull request. Crates are uncommitted changes; click them to see the diff. Escorts and violet drones around a ship are its helpers. A red banner across the top means CI failed on a main branch.",
   },
   {
     title: "Make it yours",

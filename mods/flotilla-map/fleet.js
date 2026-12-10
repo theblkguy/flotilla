@@ -1,10 +1,14 @@
 import { div } from "gpui-kit";
 import { agents, spaces, terminals, shared, focused, layoutOptions, run, exec, window as appWindow } from "herdr";
 import { MOTION, scenery, loop } from "./tokens.js";
-import { demoFleet, demoSpaces, demoHelpers, demoBeacons, demoCargo, demoDrift } from "./demo.js";
+import { demoFleet, demoSpaces, demoHelpers, demoBeacons, demoCargo, demoDrift, demoReviews, demoPrs, demoInbox, demoMainCi } from "./demo.js";
 import { BEACONS_KEY } from "./beacons.js";
 import { CARGO_KEY } from "./cargo.js";
 import { DRIFT_KEY } from "./drift.js";
+import { REVIEWS_KEY } from "./reviews.js";
+import { PRS_KEY, prReports } from "./prs.js";
+import { INBOX_KEY } from "./inbox.js";
+import { MAINCI_KEY } from "./mainci.js";
 import { SUBAGENTS_KEY } from "./subagents.js";
 
 // Where every role gets its data: the real fleet, or the made-up one when the
@@ -61,9 +65,29 @@ export function cargoNow() {
   return demoOn() ? demoCargo(Date.now()) : (shared(CARGO_KEY) ?? {});
 }
 
+// Unread GitHub notifications other than review requests, newest first.
+export function inboxNow() {
+  return demoOn() ? demoInbox(Date.now()) : (shared(INBOX_KEY) ?? []);
+}
+
+// Whether CI passes on each repo's default branch, by remote url.
+export function mainCiNow() {
+  return demoOn() ? demoMainCi(Date.now()) : (shared(MAINCI_KEY) ?? {});
+}
+
+// Open pull requests waiting on your review, oldest first.
+export function reviewsNow() {
+  return demoOn() ? demoReviews(Date.now()) : (shared(REVIEWS_KEY) ?? []);
+}
+
 // How far each sector's branch has drifted from the default branch, by sector id.
 export function driftNow() {
   return demoOn() ? demoDrift(Date.now()) : (shared(DRIFT_KEY) ?? {});
+}
+
+// Each ship's pull request, by ship address.
+export function prsNow() {
+  return demoOn() ? demoPrs(Date.now()) : (shared(PRS_KEY) ?? {});
 }
 
 export function openUrl(url) {
@@ -272,6 +296,19 @@ function report(before, a) {
   }
 }
 
+// What TAD-OHW says when someone else comments on or reviews a sector's pull
+// request: who, and how many. Null when nothing is new. A change request has
+// its own line from the beacon, so it isn't counted again here.
+function feedbackReport(before, now) {
+  if (!before || !now || before.number !== now.number) return null;
+  const seen = before.feedback?.recent[0]?.at ?? "";
+  const fresh = (now.feedback?.recent ?? []).filter((f) => f.at > seen && f.kind !== "changes");
+  if (!fresh.length) return null;
+  const who = [...new Set(fresh.map((f) => f.who))].join(", ");
+  const n = fresh.length;
+  return { kind: "working", text: `[${now.sector}: ${n} new ${n === 1 ? "comment" : "comments"} on PR #${now.number} from ${who}.]`, say: `New comments. ${now.sector}.` };
+}
+
 // What TAD-OHW says when a sector's pull request beacon changes. Null when
 // nothing changed.
 function beaconReport(before, now) {
@@ -282,6 +319,11 @@ function beaconReport(before, now) {
     case "failed": {
       const names = now.failures.slice(0, 2).map((f) => f.name).join(", ");
       return { kind: "blocked", text: `[${now.sector}: CI failed on ${pr}${names ? `: ${names}` : ""}.]`, say: `CI failure. ${now.sector}.`, sector: now.sectorId };
+    }
+    case "conflicts": return { kind: "blocked", text: `[${now.sector}: ${pr} has merge conflicts.]`, say: `Merge conflicts. ${now.sector}.` };
+    case "changes": {
+      const who = now.feedback?.recent.find((f) => f.kind === "changes")?.who;
+      return { kind: "blocked", text: `[${now.sector}: changes requested on ${pr}${who ? ` by ${who}` : ""}.]`, say: `Changes requested. ${now.sector}.` };
     }
     case "ready": return { kind: "done", text: `[${now.sector}: ${pr} is ready to merge.]`, say: `Pull request ready. ${now.sector}.` };
     case "running": return before ? null : { kind: "launch", text: `[${now.sector}: ${pr} opened. Checks running.]` };
@@ -298,6 +340,36 @@ function cargoReport(before, now) {
   return { kind: "cargo", text: `[${now.sector}: cargo secured. Commit ${now.head}.]` };
 }
 
+// A pull request's short name for the log, like "web-app#4207".
+function reviewName(pr) {
+  return `${pr.repo.split("/").pop()}#${pr.number}`;
+}
+
+// What a notification's subject is called in the log, like "web-app#4207",
+// or the repo alone when it has no number.
+function inboxName(n) {
+  const short = n.repo.split("/").pop();
+  return inboxNumber(n) ? `${short}#${inboxNumber(n)}` : short;
+}
+
+function inboxNumber(n) {
+  return n.url.match(/\/(?:pull|issues)\/(\d+)$/)?.[1] ?? null;
+}
+
+function shortTitle(title) {
+  return title.length > INBOX_TITLE_CHARS ? `${title.slice(0, INBOX_TITLE_CHARS - 1).trimEnd()}…` : title;
+}
+
+// How TAD-OHW logs and says each kind of notification he announces. Comments
+// on pull requests are left to their beacons.
+const INBOX_NEWS = {
+  mention: { text: (name, title) => `[Mention: ${name} · "${title}"]`, say: "You were mentioned." },
+  team_mention: { text: (name, title) => `[Team mention: ${name} · "${title}"]`, say: "Your team was mentioned." },
+  assign: { text: (name, title) => `[Assigned: ${name} · "${title}"]`, say: "You were assigned." },
+  comment: { text: (name, title) => `[New comment on ${name} · "${title}"]`, say: null, type: "Issue" },
+};
+const INBOX_TITLE_CHARS = 40;
+
 function helperName(h) {
   return h.name || h.address;
 }
@@ -313,6 +385,14 @@ export class Log {
     this.day = day;
     this.beacons = beacons;
     this.cargo = cargo;
+    // The review requests seen last, by repo and number. Null until the
+    // first list arrives.
+    this.reviews = null;
+    // The newest update seen on each notification, by id, and the last
+    // settled CI state of each repo's default branch. Null until the first
+    // list or map arrives.
+    this.inbox = null;
+    this.mainCi = null;
     this.history = [];
     this.flights = new Map(fleet.map((a) => [a.address, [{ status: a.status, from: a.since ?? Date.now() }]]));
     this.known = new Map(fleet.map((a) => [a.address, { status: a.status, name: label(a), since: a.since }]));
@@ -328,9 +408,9 @@ export class Log {
 
   // Adds what changed since the last call to the log, newest first, and
   // returns the new events.
-  track(fleet, helpers, beacons, cargo) {
+  track(fleet, helpers, beacons, cargo, prs) {
     const now = Date.now();
-    const events = [];
+    const events = [...this.trackPrs(prs, fleet, beacons, now)];
     for (const id of Object.keys(cargo)) {
       const said = cargoReport(this.cargo[id], cargo[id]);
       if (said) events.push({ ...said, at: now });
@@ -339,6 +419,8 @@ export class Log {
     for (const id of new Set([...Object.keys(this.beacons), ...Object.keys(beacons)])) {
       const said = beaconReport(this.beacons[id], beacons[id]);
       if (said) events.push({ ...said, at: now });
+      const feedback = feedbackReport(this.beacons[id], beacons[id]);
+      if (feedback) events.push({ ...feedback, at: now });
     }
     this.beacons = beacons;
     const names = new Map(fleet.map((a) => [a.address, label(a)]));
@@ -369,6 +451,129 @@ export class Log {
       this.history = [...newest, ...this.history].slice(0, HISTORY_SIZE);
     }
     return events;
+  }
+
+  // Adds an entry for each pull request newly waiting on your review, and one
+  // for each that newly has commits since your review, and returns them. The
+  // first list is where the log starts, so what was already true isn't
+  // announced. Null means no list has arrived yet.
+  trackReviews(list) {
+    if (list === null) return [];
+    const before = this.reviews;
+    // Requests with commits since your review, set alongside this.reviews.
+    const updatedBefore = this.updatedReviews;
+    this.reviews = new Set(list.map(reviewName));
+    this.updatedReviews = new Set(list.filter((pr) => pr.updated).map(reviewName));
+    if (!before) return [];
+    const now = Date.now();
+    const requested = list.filter((pr) => !before.has(reviewName(pr))).map((pr) => ({
+      kind: "launch",
+      text: `[Review requested: ${reviewName(pr)} from ${pr.author}.]`,
+      say: `Review requested. ${pr.repo.split("/").pop().replace(/[-_]/g, " ")}, ${pr.number}.`,
+      at: now,
+    }));
+    const updated = list.filter((pr) => pr.updated && !updatedBefore.has(reviewName(pr))).map((pr) => ({
+      kind: "launch",
+      text: `[${reviewName(pr)} has new commits since your review.]`,
+      at: now,
+    }));
+    const events = [...requested, ...updated];
+    if (events.length) {
+      const newest = [...events].reverse();
+      this.entries = [...newest, ...this.entries].slice(0, this.size);
+      this.history = [...newest, ...this.history].slice(0, HISTORY_SIZE);
+    }
+    return events;
+  }
+
+  // News about each ship's pull request. Ships are grouped by PR, so two
+  // ships on one PR announce once, and a PR a sector beacon already follows
+  // is left to the beacon. The first PRs seen are a baseline.
+  trackPrs(prs, fleet, beacons, now) {
+    const followed = new Set(Object.values(beacons).map((b) => b.url));
+    const byUrl = new Map();
+    for (const a of fleet) {
+      const pr = prs[a.address];
+      if (pr && !followed.has(pr.url) && !byUrl.has(pr.url)) byUrl.set(pr.url, { pr, name: label(a), address: a.address });
+    }
+    const events = [];
+    if (this.prs) {
+      for (const [url, { pr, name, address }] of byUrl) {
+        const before = this.prs.get(url);
+        if (before) events.push(...prReports(before, pr, name).map((e) => ({ ...e, address, at: now })));
+      }
+    }
+    this.prs = new Map([...byUrl].map(([url, { pr }]) => [url, pr]));
+    return events;
+  }
+
+  // Adds an entry for each new mention, assignment or issue comment in your
+  // GitHub inbox and returns them. A notification updated since it was last
+  // seen counts as new again. The first list is where the log starts, like
+  // review requests. Null means no list has arrived yet.
+  trackInbox(list) {
+    if (list === null) return [];
+    const before = this.inbox;
+    const unseen = (seen, n) => !seen.has(n.id) || n.updatedAt > seen.get(n.id);
+    this.inbox = new Map(before ?? []);
+    for (const n of list) {
+      if (unseen(this.inbox, n)) this.inbox.set(n.id, n.updatedAt);
+    }
+    if (!before) return [];
+    const now = Date.now();
+    const events = list
+      .filter((n) => unseen(before, n))
+      .filter((n) => INBOX_NEWS[n.reason] && (!INBOX_NEWS[n.reason].type || INBOX_NEWS[n.reason].type === n.type))
+      .map((n) => {
+        const news = INBOX_NEWS[n.reason];
+        const number = inboxNumber(n);
+        return {
+          kind: "launch",
+          text: news.text(inboxName(n), shortTitle(n.title)),
+          say: news.say && `${news.say} ${n.repo.split("/").pop().replace(/[-_]/g, " ")}${number ? `, ${number}` : ""}.`,
+          url: n.url,
+          at: now,
+        };
+      });
+    this.remember(events);
+    return events;
+  }
+
+  // Adds an entry when a repo's default branch turns red or goes back to
+  // green, and returns them. Running doesn't settle anything, so red, running,
+  // red again is one failure. A repo first seen is where its log starts, as is
+  // the first map. Null means no map has arrived yet.
+  trackMainCi(map) {
+    if (map === null) return [];
+    const before = this.mainCi;
+    this.mainCi = new Map(before ?? []);
+    const now = Date.now();
+    const events = [];
+    for (const [key, ci] of Object.entries(map)) {
+      if (ci.state === "running") continue;
+      const was = this.mainCi.get(key);
+      this.mainCi.set(key, ci.state);
+      if (!before || !was || was === ci.state) continue;
+      events.push(ci.state === "red"
+        ? {
+          kind: "blocked",
+          text: `[${ci.branch} is red in ${ci.repo}: ${ci.failed.join(", ")} failed.]`,
+          say: `Main branch broken. ${ci.repo.replace(/[-_]/g, " ")}.`,
+          url: ci.url,
+          at: now,
+        }
+        : { kind: "done", text: `[${ci.branch} is green again in ${ci.repo}.]`, at: now });
+    }
+    this.remember(events);
+    return events;
+  }
+
+  // Puts new events at the top of the log and its history.
+  remember(events) {
+    if (!events.length) return;
+    const newest = [...events].reverse();
+    this.entries = [...newest, ...this.entries].slice(0, this.size);
+    this.history = [...newest, ...this.history].slice(0, HISTORY_SIZE);
   }
 
   // Each ship's last few statuses and when each began, for its flight log.

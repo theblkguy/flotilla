@@ -775,6 +775,23 @@ AGENT_DRONE = [
 assert len(AGENT_DRONE) == len(ESCORT) and all(len(row) == len(ESCORT[0]) for row in AGENT_DRONE)
 lit("escort-agent", AGENT_DRONE, {**SHIP_PAL, "L": "#c77dff"}, flat="Ln")
 
+# A review request's courier: an envelope with fins and a soft white-blue
+# running light, the same size as an escort. E is the envelope's flap.
+COURIER = [
+    "F.DDDDDD.",
+    "LFWEWWEW.",
+    ".FWWEEWWN",
+    "LFGGGGGGn",
+    "F.DDDDDD.",
+]
+assert len(COURIER) == len(ESCORT) and all(len(row) == len(ESCORT[0]) for row in COURIER)
+lit("courier", COURIER, {**SHIP_PAL, "E": "#5a6080", "L": "#cfe3ff"}, flat="Ln")
+# A request that has waited over a day turns amber, over two days red: the
+# hull takes on the color and the light burns in it.
+for level, light in (("amber", "#ffc04d"), ("red", "#ff4f6e")):
+    lit(f"courier-{level}", COURIER, {**SHIP_PAL, "W": mix("#d9dbe6", light, 0.55), "G": mix("#9aa0b8", light, 0.5),
+                                       "E": mix("#5a6080", light, 0.45), "L": light}, flat="Ln")
+
 burst("flash", 15, "#a6fff8", "#5ff2e8")
 burst("flare", 13, "#ffd98a", "#ffc04d")
 

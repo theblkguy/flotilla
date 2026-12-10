@@ -1,7 +1,10 @@
 import { div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle, InputState, Input } from "gpui-base";
 import { theme, hc, exec, run, settings, shared, setShared, layoutOptions, checking, playSound, window as appWindow } from "herdr";
-import { SELECTED, REPORT, WORDS, Log, dayKey, debriefKey, emptyDay, callsign, label, missionName, selectedShip, starfield, clock, elapsed, fleetNow, sectorsNow, helpersNow, beaconsNow, cargoNow, command, openUrl, demoOn, visible } from "./fleet.js";
+import { SELECTED, REPORT, WORDS, Log, dayKey, debriefKey, emptyDay, callsign, label, missionName, selectedShip, starfield, clock, elapsed, fleetNow, sectorsNow, helpersNow, beaconsNow, cargoNow, prsNow, reviewsNow, inboxNow, mainCiNow, command, openUrl, demoOn, visible } from "./fleet.js";
+import { REVIEWS_KEY } from "./reviews.js";
+import { INBOX_KEY } from "./inbox.js";
+import { MAINCI_KEY } from "./mainci.js";
 import { DEMO_TRANSMISSION, DEMO_PROMPT } from "./demo.js";
 import { PIXEL, MOTION, SPACE, colors, pulse, loop, stillness } from "./tokens.js";
 import { framed, button } from "./ui.js";
@@ -551,7 +554,17 @@ export class Tad {
     const c = colors(t);
     if (demoOn() !== this.demo) this.startLog();
     const fleet = fleetNow();
-    const events = this.log.track(fleet, helpersNow(fleet), beaconsNow(), cargoNow());
+    // Before the scene's first poll there is no review list yet, which isn't
+    // the same as nothing waiting.
+    const reviews = demoOn() || shared(REVIEWS_KEY) != null ? reviewsNow() : null;
+    const inbox = demoOn() || shared(INBOX_KEY) != null ? inboxNow() : null;
+    const mainCi = demoOn() || shared(MAINCI_KEY) != null ? mainCiNow() : null;
+    const events = [
+      ...this.log.track(fleet, helpersNow(fleet), beaconsNow(), cargoNow(), prsNow()),
+      ...this.log.trackReviews(reviews),
+      ...this.log.trackInbox(inbox),
+      ...this.log.trackMainCi(mainCi),
+    ];
     // Any news wakes him.
     if (events.length) {
       this.lastEventAt = Date.now();
@@ -730,6 +743,9 @@ export class Tad {
                 el.hover((s) => s.text_color(c.interactive)).on_click(() => command("agent.focus", { terminal: entry.address })))
               .when(Boolean(entry.sector), (el) =>
                 el.hover((s) => s.text_color(c.interactive)).on_click((_e, cx) => this.ciReport(entry.sector, cx)))
+              // Inbox and main branch news open their issue, PR or run on GitHub.
+              .when(Boolean(entry.url) && !entry.address && !entry.sector, (el) =>
+                el.hover((s) => s.text_color(c.interactive)).on_click(() => openUrl(entry.url)))
               .child(`${clock(entry.at)} ${entry.text}`))));
   }
 }

@@ -1,11 +1,16 @@
 import { div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, settings, shared, setShared, openOverlay, checking, hc } from "herdr";
-import { PINS_KEY, SELECTED, REPORT, label, shipSprite, shipClass, departSprite, callsign, starfield, fleetNow, sectorsNow, helpersNow, beaconsNow, cargoNow, driftNow, command, openUrl, visible, demoOn } from "./fleet.js";
-import { BEACONS_KEY, BEACON_WORDS, POLL_MS, fetchBeacon } from "./beacons.js";
+import { theme, settings, shared, setShared, openOverlay, checking, hc, panes } from "herdr";
+import { PINS_KEY, SELECTED, REPORT, label, shipSprite, shipClass, departSprite, callsign, starfield, fleetNow, sectorsNow, helpersNow, beaconsNow, cargoNow, driftNow, reviewsNow, prsNow, mainCiNow, command, openUrl, visible, demoOn } from "./fleet.js";
+import { BEACONS_KEY, BEACON_WORDS, fetchBeacon } from "./beacons.js";
 import { CARGO_KEY, CARGO_POLL_MS, crates, fetchCargo } from "./cargo.js";
 import { DRIFT_KEY, DRIFT_POLL_MS, driftTag, fetchDrift } from "./drift.js";
 import { SUBAGENTS_KEY, SUBAGENTS_POLL_MS, fetchSubagents } from "./subagents.js";
+import { REVIEWS_KEY, REVIEWS_POLL_MS, fetchReviews, waitingLevel, waitingFor } from "./reviews.js";
+import { INBOX_KEY, INBOX_POLL_MS, fetchNotifications, inboxFrom } from "./inbox.js";
+import { githubUsage } from "./github.js";
+import { MAINCI_KEY, MAINCI_POLL_MS, fetchRepo, fetchMainCi } from "./mainci.js";
+import { PRS_KEY, PRS_POLL_MS, fetchPr, hasOwnPr, markPrDue, prFor, prLine } from "./prs.js";
 import { phase, PHASE_KEY, DEMO_TRANSMISSION } from "./demo.js";
 import { transmission } from "./tad.js";
 import { openSectorMenu } from "./sector-menu.js";
@@ -32,7 +37,9 @@ const LABEL_W = 140;
 // always in the tooltip.
 const PLATES = ["name", "callsign", "none"];
 const PLATE_W = { name: LABEL_W, callsign: 92, none: 92 };
-const PLATE_H = { name: 26, callsign: 26, none: 6 };
+// A ship with a name plate keeps room under it for its mission pips.
+const PIPS_H = 14;
+const PLATE_H = { name: 26 + PIPS_H, callsign: 26 + PIPS_H, none: 6 };
 const FLY = { duration: 1800, easing: "ease-in-out" };
 // A departing ship turns toward a random point in space and dwindles into
 // the distance there, off on a new mission. It flies a straight line, so its
@@ -48,6 +55,27 @@ function clamp(value, low, high) {
 }
 
 const LATTICE = 176;
+
+// Couriers dock in a row beside L1LY, one per pull request waiting on your
+// review. The row has room for MAX_COURIERS and a "+N" for the rest, with a
+// label under it.
+const COURIER = { w: 20, h: 12 };
+const MAX_COURIERS = 6;
+const COURIER_GAP = 4;
+const COURIER_ROW = { w: MAX_COURIERS * (COURIER.w + COURIER_GAP) + 28, h: COURIER.h + SPACE.half + NAMEPLATE_H };
+
+// Where the courier row docks: left of L1LY's hull, or right of it when L1LY
+// sits too close to the map's left edge.
+function courierDock(hall) {
+  const left = hall.x - COURIER_ROW.w - SPACE.one;
+  return {
+    x: left >= 4 ? left : hall.x + HALL.w + SPACE.one,
+    y: hall.y + (HALL.h - COURIER_ROW.h) / 2,
+    w: COURIER_ROW.w,
+    h: COURIER_ROW.h,
+    side: left >= 4 ? "left" : "right",
+  };
+}
 
 // The map's zones. Stations keep to a region on the left; L1LY and
 // the Lattice own the right. Everything is placed relative to these, so
@@ -71,9 +99,10 @@ function pinned(pin, width, height, size) {
   };
 }
 
-function chart(width, height, sectors, pins = {}) {
+function chart(width, height, sectors, pins, reviewing) {
   const zone = zones(width, height);
   if (pins.hall) zone.hall = pinned(pins.hall, width, height, { w: HALL.w, h: HALL_BLOCK });
+  zone.couriers = reviewing ? courierDock(zone.hall) : null;
   const region = zone.stations;
   const n = Math.max(1, sectors.length);
   const cols = Math.min(n, Math.max(1, Math.ceil(Math.sqrt((n * region.w) / region.h / 1.6))));
@@ -132,6 +161,7 @@ function settle(spots, tagged, plates, map, width, height) {
     ...[...map.stations.values()].map((st) => ({ x: st.x - 20, y: st.y - BEACON_H, w: Math.max(STATION.w + 40, LABEL_W), h: STATION.h + 24 + BEACON_H + DRIFT_H })),
     { x: map.hall.x, y: map.hall.y, w: HALL.w, h: HALL_BLOCK },
     { x: map.lattice.x, y: map.lattice.y, w: LATTICE, h: LATTICE },
+    ...(map.couriers ? [map.couriers] : []),
   ];
   const bottom = height - SHIP.h - 22;
   const settled = new Map();
@@ -347,9 +377,32 @@ function peekLine(text) {
 
 // `turning` is the heading sprite while the ship flies between spots; it
 // levels out to its status pose on arrival.
+// Mission pips: four steps a pull request goes through, draft, in review,
+// approved and mergeable, filled as far as it has come. Whatever holds it up
+// (conflicts, changes requested, failing checks) turns them red, with a
+// pulsing pip on the step it's stuck before. A merged PR's pips go violet.
+const PIP = 6;
+const MERGED_PIPS = "#c77dff";
+
+function missionPips(t, pr) {
+  const c = colors(t);
+  // Queued to merge (auto-merge or a merge queue): all four green, the last
+  // one pulsing, on its way in.
+  const queued = Boolean(pr.queued) && !pr.merged && !pr.trouble;
+  const filled = pr.merged ? MERGED_PIPS : pr.trouble ? c.status.blocked : pr.step === 4 || queued ? c.status.done : c.interactive;
+  const stuckAt = pr.trouble ? Math.min(4, pr.step + 1) : 0;
+  return h_flex().gap(3).px(SPACE.half).pt(SPACE.half)
+    .children([1, 2, 3, 4].map((i) => {
+      const pip = div().size(PIP).flex_none();
+      if (queued) return i === 4 ? pulse(pip.bg(filled), "ambient") : pip.bg(filled);
+      if (i === stuckAt && i > pr.step) return pulse(pip.bg(c.status.blocked), "ambient");
+      return i <= pr.step || pr.merged ? pip.bg(filled) : pip.border(1).border_color(c.faint);
+    }));
+}
+
 // `peek` is what its tooltip quotes from the agent, and `onHover` asks for a
 // fresh one.
-function ship(a, spot, t, { selected = false, plate = "name", motion = FLY, turning = null, helpers = [], peek = null, onHover = null } = {}) {
+function ship(a, spot, t, { selected = false, plate = "name", motion = FLY, turning = null, helpers = [], peek = null, onHover = null, pr = null } = {}) {
   const name = label(a);
   const c = colors(t);
   const hull = h_flex().items_center()
@@ -371,9 +424,11 @@ function ship(a, spot, t, { selected = false, plate = "name", motion = FLY, turn
     .opacity(1)
     .transition("opacity", DEPART_SHRINK)
     .items_start()
-    .tooltip(peek
-      ? `${callsign(a)} · ${name}: "${peek}" · double-click to go there, right-click for more`
-      : `${callsign(a)} · ${a.space_name} · ${name} · double-click to go there, right-click for more`)
+    .tooltip([
+      peek ? `${callsign(a)} · ${name}: "${peek}"` : `${callsign(a)} · ${a.space_name} · ${name}`,
+      pr ? prLine(pr) : null,
+      "double-click to go there, right-click for more",
+    ].filter(Boolean).join(" · "))
     .on_hover((hovered, cx) => {
       if (hovered && onHover) onHover(a, cx);
     })
@@ -398,14 +453,15 @@ function ship(a, spot, t, { selected = false, plate = "name", motion = FLY, turn
         .when(a.status === "blocked", (el) => el.child(bubble(t, "HELP!", c.status.blocked, "urgent")))
         .when(a.status === "done", (el) => el.child(bubble(t, "DELIVERED!", c.status.done, "ambient")))
     )
-    .when(plate !== "none", (el) => el.child(nameplate(t, plate === "callsign" ? callsign(a) : name, selected ? c.interactive : c.text, PLATE_W[plate] - 10)));
+    .when(plate !== "none", (el) => el.child(nameplate(t, plate === "callsign" ? callsign(a) : name, selected ? c.interactive : c.text, PLATE_W[plate] - 10)))
+    .when(plate !== "none" && Boolean(pr), (el) => el.child(missionPips(t, pr)));
 }
 
 // A pull request beacon above a station: the PR's state, and a click opens
 // it. A failing build pulses, since it needs you; the rest hold steady.
 function beaconTag(t, beacon) {
   const c = colors(t);
-  const color = { review: c.quiet, running: c.status.working, failed: c.status.blocked, ready: c.status.done }[beacon.kind];
+  const color = { review: c.quiet, running: c.status.working, failed: c.status.blocked, conflicts: c.status.blocked, changes: c.status.blocked, ready: c.status.done }[beacon.kind];
   const tag = h_flex()
     .id(`beacon-${beacon.number}`)
     .absolute()
@@ -431,7 +487,8 @@ function beaconTag(t, beacon) {
     })
     .child(div().size(SPACE.one).flex_none().bg(color))
     .child(`#${beacon.number} ${BEACON_WORDS[beacon.kind]}`);
-  return beacon.kind === "failed" ? pulse(tag, "ambient") : tag;
+  // States that need you pulse; the rest hold steady.
+  return ["failed", "conflicts", "changes"].includes(beacon.kind) ? pulse(tag, "ambient") : tag;
 }
 
 // The still starfield picture, drawn at its own size and clipped by the map,
@@ -467,6 +524,47 @@ function cargoStack(load, sector, openChanges) {
       openChanges(sector);
     })
     .children(Array.from({ length: count }, () => image("mods/flotilla-map/crate.svg").w(CRATE.w).h(CRATE.h)));
+}
+
+// A courier's sprite by how long its request has waited.
+const COURIER_SPRITES = { fresh: "courier", amber: "courier-amber", red: "courier-red" };
+
+// The couriers docked beside L1LY, longest waiting first. Each opens its pull
+// request on click. One waiting over a day turns amber, over two red and
+// pulsing, and a bright dot above one means new commits since your review.
+function couriers(t, list, dock) {
+  const c = colors(t);
+  const now = Date.now();
+  const levelColor = { fresh: c.quiet, amber: c.status.working, red: c.status.blocked };
+  const shown = list.slice(0, MAX_COURIERS);
+  const extra = list.length - shown.length;
+  const row = h_flex().gap(COURIER_GAP).items_center()
+    .children(shown.map((pr) => {
+      const waited = now - Date.parse(pr.requestedAt);
+      const level = waitingLevel(waited);
+      const sprite = image(`mods/flotilla-map/${COURIER_SPRITES[level]}.svg`).w(COURIER.w).h(COURIER.h);
+      return div()
+        .id(`courier-${pr.repo}-${pr.number}`)
+        .relative()
+        .cursor_pointer()
+        .tooltip(`Review requested: ${pr.repo}#${pr.number} · ${pr.title} · from ${pr.author} · waiting ${waitingFor(waited)}${pr.updated ? " · new commits since your review" : ""} · click to open`)
+        .on_click(() => openUrl(pr.url))
+        .child(level === "red" ? pulse(sprite, "ambient") : sprite)
+        .when(pr.updated, (el) => el.child(div().absolute().top(-5).right(2).size(4).bg(c.text)));
+    }))
+    .when(extra > 0, (el) => el.child(div().text_color(c.quiet).child(`+${extra}`)));
+  const oldest = waitingLevel(now - Date.parse(list[0].requestedAt));
+  const box = v_flex()
+    .id("couriers")
+    .absolute()
+    .left(dock.x)
+    .top(dock.y)
+    .w(dock.w)
+    .gap(SPACE.half)
+    .when(dock.side === "left", (el) => el.items_end())
+    .child(row)
+    .child(div().px(SPACE.half).bg(c.plate).text_color(levelColor[oldest]).child(`${list.length} TO REVIEW`));
+  return loop(box, "top", { from: dock.y, to: dock.y + 2, period: MOTION.ambient });
 }
 
 // A drift tag under a station's name plate: its branch is far behind the
@@ -781,6 +879,37 @@ function alertFrame(t, settled) {
   return settled ? frame.opacity(0.25) : loop(frame.opacity(0.25), "opacity", { from: 0.15, to: 0.7, period: MOTION.ambient / 2 });
 }
 
+// A slim banner across the top of the map while CI fails on a repo's default
+// branch, above L1LY and the stations. Several red repos share one line.
+// Clicking it opens the first one's failed run.
+function mainCiBanner(t, red, width) {
+  const c = colors(t);
+  const [first, ...rest] = red;
+  const more = rest.length ? ` · +${rest.length} more ${rest.length === 1 ? "repo" : "repos"}` : "";
+  return pulse(div()
+    .id("flotilla-main-ci")
+    .absolute()
+    .left(SPACE.one)
+    .top(SPACE.half)
+    .w(width - SPACE.two)
+    .px(SPACE.half)
+    .bg(c.plate)
+    .border(1)
+    .border_color(c.status.blocked)
+    .text_color(c.status.blocked)
+    .truncate()
+    .cursor_pointer()
+    .hover((el) => el.border_color(c.interactive))
+    .tooltip(`CI failed on ${red.map((ci) => `${ci.branch} in ${ci.repo}`).join(", ")} · click to open the failed run`)
+    // A station dragged up under the banner stays put; this click is the run's.
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+    .on_click((_e, cx) => {
+      cx.stop_propagation();
+      openUrl(first.url);
+    })
+    .child(`⚠ ${first.branch} is red in ${first.repo} · CI failed: ${first.failed.join(", ")}${more}`), "ambient");
+}
+
 export class Scene {
   constructor(cx) {
     this.size = { width: 900, height: 400 };
@@ -850,15 +979,24 @@ export class Scene {
     this.demoPhase = null;
     this.puffs = new Map();
     this.puffCount = 0;
-    // Pull request beacons: ask GitHub now and every POLL_MS, while the window
-    // is on screen and the real fleet shows.
+    // Pull request beacons, while the window is on screen and the real fleet
+    // shows. They share the PR cache with ships, so each pass only asks
+    // GitHub about PRs that are due.
     this.polling = false;
     this.pollBeacons(cx);
-    cx.timer.every(POLL_MS, (cx) => this.pollBeacons(cx));
+    cx.timer.every(PRS_POLL_MS, (cx) => this.pollBeacons(cx));
     this.pollCargo(cx);
     cx.timer.every(CARGO_POLL_MS, (cx) => this.pollCargo(cx));
     this.pollDrift(cx);
+    this.pollPrs(cx);
+    cx.timer.every(PRS_POLL_MS, (cx) => this.pollPrs(cx));
     cx.timer.every(DRIFT_POLL_MS, (cx) => this.pollDrift(cx));
+    this.pollReviews(cx);
+    cx.timer.every(REVIEWS_POLL_MS, (cx) => this.pollReviews(cx));
+    this.pollInbox(cx);
+    cx.timer.every(INBOX_POLL_MS, (cx) => this.pollInbox(cx));
+    this.pollMainCi(cx);
+    cx.timer.every(MAINCI_POLL_MS, (cx) => this.pollMainCi(cx));
     cx.timer.every(SUBAGENTS_POLL_MS, (cx) => this.pollSubagents(cx));
     // Ships always move on through launches, turns and departures, so none
     // waits on a pad while the window is hidden. Only the decoration (demo
@@ -1016,6 +1154,27 @@ export class Scene {
 
   // Up to five `git` calls per local sector on a branch. Shared only when it
   // changes.
+  // One `gh pr view` per folder and branch the ships are on, found from each
+  // agent's pane. Shared by ship, and only when something changed.
+  pollPrs(cx) {
+    if (checking() || this.loadingPrs || !visible() || demoOn()) return;
+    this.loadingPrs = true;
+    cx.spawn(async () => {
+      const where = new Map(panes().filter((p) => p.terminal).map((p) => [p.pane, p]));
+      const asked = new Map();
+      const prs = {};
+      for (const a of fleetNow()) {
+        const pane = where.get(a.pane);
+        if (!pane?.cwd || !hasOwnPr(pane.branch)) continue;
+        const key = `${pane.cwd}\n${pane.branch}`;
+        if (!asked.has(key)) asked.set(key, await fetchPr(pane.cwd, pane.branch));
+        if (asked.get(key)) prs[a.address] = asked.get(key);
+      }
+      if (JSON.stringify(prs) !== JSON.stringify(shared(PRS_KEY) ?? {})) setShared(PRS_KEY, prs);
+      this.loadingPrs = false;
+    });
+  }
+
   pollDrift(cx) {
     if (checking() || this.loadingDrift || !visible() || demoOn()) return;
     this.loadingDrift = true;
@@ -1031,6 +1190,71 @@ export class Scene {
     });
   }
 
+  // One `gh` call for the pull requests waiting on your review, plus a couple
+  // per request for when your review was asked and whether there are new
+  // commits, cached in reviews.js. A failed call keeps the list from before. Shared only when it changes, and the first
+  // list is shared even when it's empty, so TAD-OHW knows it has arrived.
+  pollReviews(cx) {
+    if (checking() || this.loadingReviews || !visible() || demoOn()) return;
+    this.loadingReviews = true;
+    cx.spawn(async () => {
+      const list = await fetchReviews();
+      if (list && JSON.stringify(list) !== JSON.stringify(shared(REVIEWS_KEY))) setShared(REVIEWS_KEY, list);
+      this.loadingReviews = false;
+    });
+  }
+
+  // One `gh` call for your unread GitHub notifications. A failed call keeps
+  // the list from before. Shared only when it changes, and the first list is
+  // shared even when it's empty, so TAD-OHW knows it has arrived.
+  // Notifications are the trigger for the rest: one that changed marks its
+  // PR due for a fresh look, and a review request refreshes the couriers at
+  // once. Checks where nothing changed are free (see github.js). The first
+  // list only sets what's been seen.
+  pollInbox(cx) {
+    if (checking() || this.loadingInbox || !visible() || demoOn()) return;
+    this.loadingInbox = true;
+    cx.spawn(async (cx) => {
+      const read = await fetchNotifications();
+      if (read?.changed) {
+        const list = inboxFrom(read.all);
+        if (JSON.stringify(list) !== JSON.stringify(shared(INBOX_KEY))) setShared(INBOX_KEY, list);
+        const seen = this.notified;
+        this.notified = new Map(read.all.map((n) => [n.id, n.updatedAt]));
+        const moved = seen ? read.all.filter((n) => seen.get(n.id) !== n.updatedAt) : [];
+        for (const n of moved) if (n.type === "PullRequest") markPrDue(n.url);
+        if (moved.some((n) => n.reason === "review_requested")) this.pollReviews(cx);
+      }
+      setShared("flotilla.github-usage", githubUsage());
+      this.loadingInbox = false;
+    });
+  }
+
+  // One `gh run list` per repo the local sectors are in, however many
+  // sectors share it. A repo whose call failed keeps its state from before.
+  // Shared only when it changes, and the first map is shared even when it's
+  // empty, so TAD-OHW knows it has arrived.
+  pollMainCi(cx) {
+    if (checking() || this.loadingMainCi || !visible() || demoOn()) return;
+    this.loadingMainCi = true;
+    cx.spawn(async () => {
+      const before = shared(MAINCI_KEY) ?? {};
+      const found = {};
+      const asked = new Set();
+      for (const s of sectorsNow()) {
+        if (s.machine || !s.folder) continue;
+        const repo = await fetchRepo(s);
+        if (!repo || asked.has(repo.key)) continue;
+        asked.add(repo.key);
+        const ci = await fetchMainCi(s);
+        if (ci) found[repo.key] = { ...ci, repo: repo.name };
+        else if (before[repo.key]) found[repo.key] = before[repo.key];
+      }
+      if (JSON.stringify(found) !== JSON.stringify(shared(MAINCI_KEY))) setShared(MAINCI_KEY, found);
+      this.loadingMainCi = false;
+    });
+  }
+
   // One `gh` call per local sector on a branch. Beacons are only shared when
   // they change, since sharing redraws every role.
   pollBeacons(cx) {
@@ -1040,7 +1264,7 @@ export class Scene {
       const beacons = {};
       for (const s of sectorsNow()) {
         if (s.machine || !s.branch) continue;
-        const beacon = await fetchBeacon(s);
+        const beacon = await fetchBeacon(s, prFor);
         if (beacon) beacons[s.id] = { ...beacon, sector: s.name, sectorId: s.id };
       }
       if (JSON.stringify(beacons) !== JSON.stringify(shared(BEACONS_KEY) ?? {})) setShared(BEACONS_KEY, beacons);
@@ -1144,8 +1368,11 @@ export class Scene {
     const beacons = beaconsNow();
     const cargo = cargoNow();
     const drift = driftNow();
+    const prs = prsNow();
+    const reviews = reviewsNow();
+    const redMain = Object.values(mainCiNow()).filter((ci) => ci.state === "red");
     const { width, height } = this.size;
-    const map = chart(width, height, sectors, shared(PINS_KEY) ?? {});
+    const map = chart(width, height, sectors, shared(PINS_KEY) ?? {}, reviews.length > 0);
     // Each station's antenna light: the status of its sector's most recently
     // changed chat, or idle when it has none.
     const latest = new Map();
@@ -1230,9 +1457,11 @@ export class Scene {
       .when(Boolean(this.drone) && trafficOn(), (el) => el.child(drone(this.drone)))
       .when(alert, (el) => el.child(alertFrame(t, this.alertSettled)))
       .child(hall)
+      .when(reviews.length > 0, (el) => el.child(couriers(t, reviews, courierDock(hallSpot))))
       .children(sectors.filter((s) => map.stations.has(s.id)).map((s) => station(s, drawnAt("station", s.id, map.stations.get(s.id)), t, beacons[s.id], cargo[s.id], drift[s.id], this.dragApi, latest.get(s.id)?.status ?? "idle")))
       .children(fleet.map((a) => ship(a, drawn.get(a.address), t, {
         selected: a.address === selected,
+        pr: prs[a.address] ?? null,
         peek: this.peeks.get(a.address)?.text ?? null,
         onHover: (ship, cx) => this.fetchPeek(ship, cx),
         plate: plates.get(a.address) ?? "name",
@@ -1241,6 +1470,7 @@ export class Scene {
       })))
       .children([...this.departing].map(([address, ghost]) => departingShip(address, ghost)))
       .children([...this.returning].map(([address, ghost]) => returningEscort(address, ghost)))
-      .children([...this.puffs].map(([id, p]) => puff(id, p)));
+      .children([...this.puffs].map(([id, p]) => puff(id, p)))
+      .when(redMain.length > 0, (el) => el.child(mainCiBanner(t, redMain, width)));
   }
 }

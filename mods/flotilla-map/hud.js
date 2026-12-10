@@ -2,8 +2,9 @@ import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { theme, run, layout, layoutOptions, shared, setWindowTitle, setBadge, checking, pickFolder } from "herdr";
 import { TOUR_DONE, openGuide, openTour } from "./guide.js";
-import { NEW_SECTOR_KEY, clock, command, dayKey, fleetNow, sectorsNow, demoOn, visible } from "./fleet.js";
+import { NEW_SECTOR_KEY, clock, command, dayKey, fleetNow, sectorsNow, reviewsNow, inboxNow, openUrl, demoOn, visible } from "./fleet.js";
 import { openDebrief } from "./debrief.js";
+import { NOTIFICATIONS_URL } from "./inbox.js";
 import { PIXEL, SPACE, colors, statusColor } from "./tokens.js";
 
 const CHIPS = [
@@ -13,6 +14,7 @@ const CHIPS = [
   ["idle", "╞", "docked"],
 ];
 const TALLY_KEY = "flotilla.tally";
+const REVIEW_REQUESTS_URL = "https://github.com/pulls/review-requested";
 const DAY_MS = 86400000;
 
 function findNode(node, id) {
@@ -142,6 +144,8 @@ export class Hud {
       this.updateWindow(fleet);
     }
     const { count, streak } = shownTally(this.tally, Date.now());
+    const reviews = reviewsNow().length;
+    const inbox = inboxNow().length;
     const alert = fleet.some((a) => a.status === "blocked");
     const active = sectorsNow().find((s) => s.active);
     // layout() is null without a window (during `herdr-app check`).
@@ -174,6 +178,18 @@ export class Hud {
         .on_mouse_down("left", keepPress)
         .on_click(() => openDebrief())
         .child(`★ ${count} ${count === 1 ? "mission" : "missions"} today${streak > 1 ? ` · ${streak}-day streak` : ""}`)))
+      .when(reviews > 0, (el) => el.child(div().id("hud-reviews").text_color(c.quiet)
+        .hover((s) => s.text_color(c.interactive))
+        .tooltip("Pull requests waiting on your review · click to open them on GitHub")
+        .on_mouse_down("left", keepPress)
+        .on_click(() => openUrl(REVIEW_REQUESTS_URL))
+        .child(`✉ ${reviews} to review`)))
+      .when(inbox > 0, (el) => el.child(div().id("hud-inbox").text_color(c.quiet)
+        .hover((s) => s.text_color(c.interactive))
+        .tooltip("Unread GitHub notifications, apart from review requests · click to open them on GitHub")
+        .on_mouse_down("left", keepPress)
+        .on_click(() => openUrl(NOTIFICATIONS_URL))
+        .child(`@ ${inbox} inbox`)))
       .child(div().flex_1())
       .when(Boolean(active), (el) => el.child(div().max_w(220).truncate().text_color(c.quiet).child(`Sector: ${active.name}`)))
       .child(

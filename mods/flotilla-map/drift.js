@@ -26,7 +26,7 @@ export function conflictsFrom(result) {
 
 // The default branch as `origin/<name>`: origin/HEAD when the clone has it,
 // else origin/main or origin/master. Null when there is none.
-async function findBase(sector) {
+export async function findBase(sector) {
   const head = await git(sector, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
   if (head && head.code === 0 && head.stdout.trim()) return head.stdout.trim();
   for (const base of ["origin/main", "origin/master"]) {

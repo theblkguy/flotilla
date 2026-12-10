@@ -36,6 +36,7 @@ export class Debrief {
     const c = colors(t);
     const now = Date.now();
     const saved = shared(debriefKey());
+    const usage = shared("flotilla.github-usage");
     const day = saved?.day === dayKey(now) ? saved : emptyDay(dayKey(now));
     const sectors = Object.entries(day.sectors).sort((a, b) => b[1] - a[1]);
     const quiet = day.deliveries + day.alerts + day.launches + day.commits === 0;
@@ -80,7 +81,11 @@ export class Debrief {
               .child(h_flex().gap(2).children(Array.from({ length: Math.min(n, BAR_BLOCKS) }, () => div().w(8).h(12).bg(c.status.done))))
               .child(div().text_color(c.text).child(n > BAR_BLOCKS ? `${n}+` : String(n)))))))))
       .child(h_flex().gap(SPACE.one).items_center()
-        .child(div().flex_1().text_color(c.faint).child("Counted since TAD-OHW came online today."))
+        .child(v_flex().flex_1()
+          .child(div().text_color(c.faint).child("Counted since TAD-OHW came online today."))
+          .when(Boolean(usage), (el) => el.child(div().text_color(c.faint)
+            .tooltip("GitHub allows 5,000 calls an hour. A check where nothing changed is free.")
+            .child(`GitHub: ${usage.counted} calls in the last hour, ${usage.free} free`))))
         .child(div().w(120).child(button(t, "debrief-done", "Close", () => closeOverlay(this.overlay)))));
   }
 }

@@ -138,7 +138,8 @@ export function demoHelpers(now) {
 
 // A beacon per demo sector, moving through review, checks, a failure and
 // ready, so every beacon and TAD-OHW's CI announcements show up.
-const BEACON_CYCLE = ["review", "running", "failed", "running", "ready", null];
+const BEACON_CYCLE = ["review", "running", "failed", "running", "changes", "review", "conflicts", "ready", null];
+const DEMO_REVIEWERS = ["ada", "lin", "sam"];
 
 export function demoBeacons(now) {
   const p = phase(now);
@@ -146,7 +147,10 @@ export function demoBeacons(now) {
   sectorList().forEach((sector, si) => {
     const kind = BEACON_CYCLE[(p + si * 2) % BEACON_CYCLE.length];
     const failures = kind === "failed" ? [{ name: "test (1.18)", url: "" }, { name: "credo", url: "" }] : [];
-    if (kind) beacons[sector.id] = { kind, number: 4200 + si * 7, url: "", sector: sector.name, sectorId: sector.id, failures };
+    // A comment lands every couple of phases, so "new comments" shows too.
+    const comments = Math.floor((p + si) / 2);
+    const recent = [0, 1].map((k) => ({ who: kind === "changes" && k === 0 ? "ada" : DEMO_REVIEWERS[(comments - k + 3) % 3], at: String(comments - k).padStart(8, "0"), kind: kind === "changes" && k === 0 ? "changes" : "comment" }));
+    if (kind) beacons[sector.id] = { kind, number: 4200 + si * 7, url: "", sector: sector.name, sectorId: sector.id, failures, feedback: { count: comments, recent } };
   });
   return beacons;
 }
@@ -161,6 +165,26 @@ export function demoCargo(now) {
     cargo[sector.id] = { files: step * 4, head: `a1b2c3${Math.floor((p + si) / 5) % 10}`, sector: sector.name };
   });
   return cargo;
+}
+
+// Review requests that come and go every three phases, two or three at a
+// time, so the couriers and TAD-OHW's "review requested" line both show. They
+// have waited different hours, so fresh, amber and red couriers all show, and
+// one has new commits since your review.
+const DEMO_REVIEWS = [
+  { repo: "acme/web-app", number: 4310, title: "Stream rows in the billing export", author: "mira-k", hours: 3, updated: false },
+  { repo: "acme/docs", number: 4318, title: "Release notes for 2.4", author: "devon-r", hours: 30, updated: false },
+  { repo: "acme/infra", number: 4325, title: "Cache CI dependencies", author: "sam-ortiz", hours: 53, updated: false },
+  { repo: "acme/web-app", number: 4331, title: "Fix the login redirect loop", author: "jules-p", hours: 8, updated: true },
+];
+
+export function demoReviews(now) {
+  const step = Math.floor(phase(now) / 3);
+  return Array.from({ length: 2 + (step % 2) }, (_, i) => {
+    const { hours, ...pr } = DEMO_REVIEWS[(step + i) % DEMO_REVIEWS.length];
+    const requestedAt = new Date(now - hours * 3600000).toISOString();
+    return { ...pr, url: "", createdAt: requestedAt, updatedAt: requestedAt, requestedAt };
+  }).sort((a, b) => a.requestedAt.localeCompare(b.requestedAt));
 }
 
 // One sector falls further behind its default branch each phase, and another
@@ -180,9 +204,73 @@ export const DEMO_PROMPT = {
   options: [{ key: "1", label: "Yes" }, { key: "2", label: "Yes, and don't ask again for mix commands" }, { key: "3", label: "No, and tell Claude what to do differently (esc)" }],
 };
 
+// Demo ships' pull requests: a few have none, the rest show every stage and
+// what can hold one up, moving along every few phases.
+const DEMO_PR_STAGES = [
+  null,
+  { step: 1, merged: false, trouble: null },
+  { step: 2, merged: false, trouble: null },
+  { step: 2, merged: false, trouble: "changes" },
+  { step: 3, merged: false, trouble: null },
+  { step: 3, merged: false, trouble: "conflicts" },
+  { step: 4, merged: false, trouble: null },
+  { step: 4, merged: true, trouble: null },
+];
+
+export function demoPrs(now) {
+  const p = phase(now);
+  const prs = {};
+  demoFleet(now).forEach((a, i) => {
+    const stage = DEMO_PR_STAGES[(i + Math.floor(p / 3)) % DEMO_PR_STAGES.length];
+    if (stage) prs[a.address] = { ...stage, number: 4300 + i, url: "" };
+  });
+  return prs;
+}
+
 // A sample report for demo ships: messages newest first, as a real one is.
 export const DEMO_TRANSMISSION = [
   { recap: false, text: "Ready for review. The export now streams rows instead of loading them all at once. Want me to open a PR?" },
   { recap: true, text: "Speeding up the billing export: it timed out on large accounts, so it streams rows now and all 214 tests pass." },
   { recap: false, text: "Ran the test suite: 214 passed, 0 failed." },
 ];
+
+// GitHub notifications that come and go every four phases, one or two at a
+// time, so the top bar's inbox and TAD-OHW's mention and assignment lines
+// both show.
+const DEMO_INBOX = [
+  { reason: "mention", type: "Issue", title: "Search results skip archived projects", repo: "acme/web-app", number: 4302 },
+  { reason: "assign", type: "Issue", title: "Write the release notes for 2.5 before Friday's cut", repo: "acme/docs", number: 4340 },
+  { reason: "comment", type: "Issue", title: "CI cache misses on every Monday", repo: "acme/infra", number: 4347 },
+  { reason: "mention", type: "PullRequest", title: "Prototype the new onboarding flow", repo: "acme/labs", number: 4352 },
+];
+
+export function demoInbox(now) {
+  const step = Math.floor(phase(now) / 4);
+  return Array.from({ length: 1 + (step % 2) }, (_, i) => {
+    const n = DEMO_INBOX[(step + i) % DEMO_INBOX.length];
+    return {
+      id: `demo-${n.number}`,
+      reason: n.reason,
+      type: n.type,
+      title: n.title,
+      repo: n.repo,
+      url: `https://github.com/${n.repo}/${n.type === "PullRequest" ? "pull" : "issues"}/${n.number}`,
+      updatedAt: new Date((step + i) * 4 * PHASE_MS).toISOString(),
+    };
+  });
+}
+
+// web-app's main branch goes red for three phases out of every fifteen, so
+// the map's banner and TAD-OHW's red and green lines both show.
+export function demoMainCi(now) {
+  const red = phase(now) % 15 >= 12;
+  return {
+    "demo-web-app": {
+      branch: "main",
+      state: red ? "red" : "green",
+      failed: red ? ["Test and Deploy"] : [],
+      url: "",
+      repo: "web-app",
+    },
+  };
+}
