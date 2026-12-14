@@ -212,8 +212,10 @@ export function demoReviews(now) {
 
 // One ship burns through its context and compacts back to full, and another
 // sits a little low, so every fuel gauge color shows. Now and then a working
-// ship's screen stops changing, so the stall light shows too.
+// ship's screen stops changing, so the stall light shows too. About a
+// third of the working ships run a shell command, so shields show.
 const FUEL_CYCLE = [70, 44, 31, 18, 8, 4, 92];
+const DEMO_SHELL = ["mix test", "npm run build", "git rebase origin/main", "cargo check", "pytest -q"];
 
 export function demoScreens(now) {
   const p = phase(now);
@@ -221,7 +223,9 @@ export function demoScreens(now) {
   for (const a of demoFleet(now)) {
     const context = a.address === "demo-s1-0" ? FUEL_CYCLE[p % FUEL_CYCLE.length] : a.address === "demo-s2-1" ? 22 : null;
     const stalled = a.status === "working" && (p + a.tab_index + a.space.length) % 5 === 0;
-    screens[a.address] = { context, stalledFor: stalled ? (10 + (p % 4)) * 60000 : null };
+    const shellAt = p + a.tab_index * 2 + a.space.length;
+    const shell = a.status === "working" && !stalled && shellAt % 3 === 0 ? DEMO_SHELL[shellAt % DEMO_SHELL.length] : null;
+    screens[a.address] = { context, stalledFor: stalled ? (10 + (p % 4)) * 60000 : null, shell };
   }
   return screens;
 }

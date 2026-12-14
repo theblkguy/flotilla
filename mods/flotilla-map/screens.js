@@ -10,10 +10,11 @@ export const SCREEN_POLL_MS = 5000;
 export const RESTING_READ_MS = 60000;
 const READ_LINES = "40";
 
-// Health per ship: { [address]: { context, stalledFor } }. context is the
-// percent left before auto-compact, or null when the screen doesn't show it.
-// stalledFor is how long a working ship's screen has looked the same, in
-// whole minutes as ms, or null under STALL_MS.
+// Health per ship: { [address]: { context, stalledFor, shell } }. context is
+// the percent left before auto-compact, or null when the screen doesn't show
+// it. stalledFor is how long a working ship's screen has looked the same, in
+// whole minutes as ms, or null under STALL_MS. shell is the command a working
+// ship is running in its shell right now, or null.
 export const SCREENS_KEY = "flotilla.screens";
 export const STALL_MS = 10 * 60000;
 
@@ -51,6 +52,40 @@ export function contextLeft(text) {
     else left = Number(until ?? low ?? older ?? 0);
   }
   return left === null ? null : Math.max(0, Math.min(100, left));
+}
+
+// The shell command Claude Code is running right now, or null. A running
+// command is the last tool block above the input box, shown as
+//   ⏺ Running npm test · 3s
+//     ⎿  $ npm test (4s)
+//        (ctrl+b to run in background)
+// or, in older versions, as "⏺ Bash(npm test)" over "⎿  Running…".
+// Finished commands lose the ctrl+b hint and the "Running…" line.
+const TOOL = /^\s*[⏺●]\s/;
+const SHELL_HINT = /ctrl\+b to run in background/;
+const SHELL_HEAD = /^\s*[⏺●]\s+(?:Running\s+(.+?)\s+·\s+\d|Bash\((.+)\)\s*$)/;
+const SHELL_RUNNING = /^\s*⎿\s+Running…/;
+const SHELL_LINE = /^\s*⎿\s+\$\s+(.+?)(?:\s+\(\d[^)]*\))?\s*$/;
+const SHELL_TEXT = 60;
+
+export function shellCommand(text) {
+  const lines = text.split("\n");
+  const rules = [];
+  lines.forEach((line, i) => {
+    if (RULE.test(line)) rules.push(i);
+  });
+  // The input box sits between the last two rules.
+  const end = rules.length >= 2 ? rules[rules.length - 2] : rules[0] ?? lines.length;
+  let start = -1;
+  for (let i = 0; i < end; i++) if (TOOL.test(lines[i])) start = i;
+  if (start < 0) return null;
+  const block = lines.slice(start, end);
+  const head = block[0].match(SHELL_HEAD);
+  const live = block.some((line) => SHELL_HINT.test(line)) || (head?.[2] !== undefined && block.some((line) => SHELL_RUNNING.test(line)));
+  if (!live) return null;
+  const full = block.map((line) => line.match(SHELL_LINE)).find(Boolean)?.[1];
+  const command = (full ?? head?.[1] ?? head?.[2] ?? "a command").replace(/\s+/g, " ").trim();
+  return command.length > SHELL_TEXT ? `${command.slice(0, SHELL_TEXT - 1)}…` : command;
 }
 
 // The screen with what changes while nothing is happening taken out: hc's own

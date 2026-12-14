@@ -822,3 +822,43 @@ SHIP_MINI = [
 ]
 for pose, light in SHIP_LIGHTS.items():
     lit(f"ship-mini-{pose}", SHIP_MINI, {**SHIP_PAL, "L": light}, flat="Ln")
+
+# A shield around a ship while its agent runs a shell command: a cyan
+# honeycomb in an oval, faint in the middle so the hull shows through and
+# brighter toward the rim. shield-0 is the resting frame; shield-1 to
+# shield-6 sweep a bright band across it, for the shimmer.
+HONEYCOMB = [
+    "###.....",
+    "...#...#",
+    "....###.",
+    "...#...#",
+]
+SHIELD = {"w": 72, "h": 36, "frames": 6}
+
+
+def shield(name, band=None, w=SHIELD["w"], h=SHIELD["h"]):
+    cx, cy = (w - 1) / 2, (h - 1) / 2
+
+    def inside(x, y):
+        return math.hypot((x - cx) / (w / 2), (y - cy) / (h / 2)) <= 1.0
+
+    def lit(x, y):
+        return band is not None and abs((x - band) + (y - cy) * 0.5) < 5
+
+    pixels = {}
+    for y in range(h):
+        for x in range(w):
+            if not inside(x, y):
+                continue
+            if not all(inside(x + dx, y + dy) for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))):
+                pixels[(x, y)] = ("#a6fff8", 0.95 if lit(x, y) else 0.8)
+            elif HONEYCOMB[(y + 1) % 4][(x + 2) % 8] == "#":
+                rim = math.hypot((x - cx) / (w / 2), (y - cy) / (h / 2)) ** 3
+                strength = 0.1 + 0.5 * rim
+                pixels[(x, y)] = ("#a6fff8", round(min(0.85, strength + 0.45), 2)) if lit(x, y) else ("#5ff2e8", round(strength, 2))
+    write(name, pixels, w, h)
+
+
+shield("shield-0")
+for i in range(SHIELD["frames"]):
+    shield(f"shield-{i + 1}", band=-8 + i * (SHIELD["w"] + 16) / (SHIELD["frames"] - 1))

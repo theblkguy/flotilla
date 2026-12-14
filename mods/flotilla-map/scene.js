@@ -7,7 +7,7 @@ import { CARGO_KEY, CARGO_POLL_MS, crates, fetchCargo } from "./cargo.js";
 import { COLLISIONS_KEY, COLLISIONS_POLL_MS, COMMS_TRAVEL_MS, COMMS_LINGER_MS, ticketKey, formations, collisionsAmong, fetchCheckout, fetchRepoKey, fetchChangedPaths, travelPoint, dotsBetween } from "./links.js";
 import { DRIFT_KEY, DRIFT_POLL_MS, driftTag, fetchDrift } from "./drift.js";
 import { SUBAGENTS_KEY, subagentsFrom } from "./subagents.js";
-import { SCREENS_KEY, SCREEN_POLL_MS, RESTING_READ_MS, STALL_MS, COMMS_KEY, readScreen, contextLeft, cleanScreen, screenHash, messagesFrom, mergeComms } from "./screens.js";
+import { SCREENS_KEY, SCREEN_POLL_MS, RESTING_READ_MS, STALL_MS, COMMS_KEY, readScreen, contextLeft, shellCommand, cleanScreen, screenHash, messagesFrom, mergeComms } from "./screens.js";
 import { REVIEWS_KEY, REVIEWS_POLL_MS, fetchReviews, waitingLevel, waitingFor } from "./reviews.js";
 import { INBOX_KEY, INBOX_POLL_MS, fetchNotifications, inboxFrom } from "./inbox.js";
 import { githubUsage } from "./github.js";
@@ -467,10 +467,12 @@ function ship(a, spot, t, { selected = false, plate = "name", motion = FLY, turn
   const c = colors(t);
   const context = health?.context ?? null;
   const stalledFor = a.status === "working" ? health?.stalledFor ?? null : null;
+  const shell = a.status === "working" && !turning ? health?.shell ?? null : null;
+  const body = hullSlot(a.address, turning ?? shipSprite(a.status, shipClass(a)), HULL_BOX);
   const hull = h_flex().items_center()
     .when(a.status === "working" && !turning, (el) =>
       el.child(frames(div().text_color(c.status.working), ["  ∙░", " ∙░▒", "∙░▒▓", " ░▒▓", "  ▒▓"], 110)))
-    .child(hullSlot(a.address, turning ?? shipSprite(a.status, shipClass(a)), HULL_BOX));
+    .child(shell ? body.child(shieldField(a.address)) : body);
 
   if (a.status === "working") loop(hull, "top", { from: 0, to: 6, period: MOTION.ambient });
   if (a.status === "blocked") loop(hull, "left", { from: 0, to: 2, period: MOTION.shake, easing: "linear" });
@@ -491,6 +493,7 @@ function ship(a, spot, t, { selected = false, plate = "name", motion = FLY, turn
       pr ? prLine(pr) : null,
       context !== null ? `Context: ${context}% left before it auto-compacts` : null,
       stalledFor !== null ? stallLine(stalledFor) : null,
+      shell ? `In the shell: ${shell}` : null,
       "double-click to go there, right-click for more",
     ].filter(Boolean).join(" · "))
     .on_hover((hovered, cx) => {
@@ -510,6 +513,24 @@ function ship(a, spot, t, { selected = false, plate = "name", motion = FLY, turn
     .when((plate !== "none" && Boolean(pr)) || lowFuel(context), (el) => el.child(h_flex().items_end()
       .when(plate !== "none" && Boolean(pr), (row) => row.child(missionPips(t, pr)))
       .when(lowFuel(context), (row) => row.child(fuelGauge(t, context, plate)))));
+}
+
+// A cyan honeycomb shield around the hull while the agent runs a shell
+// command. It rests for a while, then a bright band sweeps across it, one
+// frame per ambient tick. Each ship starts its sweep at its own moment.
+const SHIELD = { w: 72, h: 36, sweep: 6, rest: 18 };
+
+function shieldFrame(address) {
+  if (stillness()) return 0;
+  const cycle = SHIELD.sweep + SHIELD.rest;
+  const tick = Math.floor(Date.now() / AMBIENT_MS) + Math.floor(seeded(address, 7) * cycle);
+  const i = tick % cycle;
+  return i < SHIELD.sweep ? i + 1 : 0;
+}
+
+function shieldField(address) {
+  return image(`mods/flotilla-map/shield-${shieldFrame(address)}.svg`).id(`shield-${address}`).absolute()
+    .left((SHIP.w - SHIELD.w) / 2).top((SHIP.h - SHIELD.h) / 2).w(SHIELD.w).h(SHIELD.h);
 }
 
 // A fuel gauge for context left before auto-compact, shown under 50%: a
@@ -1464,7 +1485,7 @@ export class Scene {
         const last = this.screens.get(a.address);
         if (!working && last && now - last.readAt < RESTING_READ_MS) {
           // Stall timing starts over when it next works.
-          this.screens.set(a.address, { ...last, hash: null });
+          this.screens.set(a.address, { ...last, shell: null, hash: null });
           continue;
         }
         const text = await readScreen(a.address);
@@ -1475,7 +1496,7 @@ export class Scene {
         }
         const hash = working ? screenHash(cleanScreen(text)) : null;
         const same = working && last?.hash === hash;
-        this.screens.set(a.address, { readAt: now, context: contextLeft(text), hash, changedAt: same ? last.changedAt : now });
+        this.screens.set(a.address, { readAt: now, context: contextLeft(text), shell: working ? shellCommand(text) : null, hash, changedAt: same ? last.changedAt : now });
         // Messages already on screen at the first read may be old.
         messages.push(...messagesFrom(text, a.address).map((m) => ({ ...m, baseline: !last })));
       }
@@ -1487,7 +1508,7 @@ export class Scene {
           continue;
         }
         const quiet = screen.hash === null ? 0 : now - screen.changedAt;
-        health[address] = { context: screen.context, stalledFor: quiet >= STALL_MS ? Math.floor(quiet / 60000) * 60000 : null };
+        health[address] = { context: screen.context, stalledFor: quiet >= STALL_MS ? Math.floor(quiet / 60000) * 60000 : null, shell: screen.shell ?? null };
       }
       this.comms.feed = mergeComms(this.comms.feed, this.comms.seen, messages, now);
       if (JSON.stringify(helpers) !== JSON.stringify(shared(SUBAGENTS_KEY) ?? {})) setShared(SUBAGENTS_KEY, helpers);

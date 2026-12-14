@@ -109,6 +109,8 @@ export class Guide {
             "How far the ship's pull request has come: draft, in review, approved, mergeable. Red means something holds it up (conflicts, changes requested, failing checks), with a pulsing pip where it's stuck. All green with the last one pulsing means it's queued to merge. Violet means merged. TAD-OHW announces each step, and new comments. No pips: its branch has no PR."),
           entry(t, div().w(16).h(3).bg(c.frame).child(div().w(3).h(3).bg(c.status.working)), "Fuel gauge",
             "A small bar to the right of the pips when the agent has under half its context left before it auto-compacts. Amber under 25%, red and pulsing under 10%. Hover the ship for the exact number. TAD-OHW mentions it once under 10%."),
+          entry(t, div().relative().w(72).h(36).child(sprite("ship-flight", 58, 22).absolute().left(7).top(7)).child(sprite("shield-0", 72, 36).absolute().left(0).top(0)), "Shield",
+            "A honeycomb shield around a working ship while its agent runs a command in the shell, like a test run or a build. A bright band sweeps across it now and then. Hover the ship to see the command. It drops when the command finishes."),
           entry(t, h_flex().items_start().child(sprite("ship-flight", 58, 22)).child(div().size(5).bg(c.status.working).opacity(0.7).ml(-8).mt(1)), "Stall light",
             "A dim amber light at a working ship's nose when its screen hasn't changed for 10 minutes, apart from timers and token counts. It may be stuck, or in a long quiet step. It goes out as soon as the screen changes. TAD-OHW mentions it once."),
         ]))

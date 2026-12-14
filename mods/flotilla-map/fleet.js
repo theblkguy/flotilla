@@ -77,7 +77,7 @@ export function collisionsNow() {
   return demoOn() ? demoCollisions(Date.now()) : (shared(COLLISIONS_KEY) ?? []);
 }
 
-// Each ship's health read from its screen, by address: { context, stalledFor }.
+// Each ship's health read from its screen, by address: { context, stalledFor, shell }.
 export function screensNow() {
   return demoOn() ? demoScreens(Date.now()) : (shared(SCREENS_KEY) ?? {});
 }
